@@ -1,0 +1,36 @@
+# Virtual environment
+.venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Build artifacts (uv_build output)
+build/
+dist/
+*.egg-info/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Data — PDFs and vector index (regenerable, often large)
+data/raw/*
+!data/raw/.gitkeep
+data/processed/
+*.pdf
+
+# Vector store / cache
+.chroma/
+chroma_db/
+*.faiss
+*.index
+.cache/
+
+# Editor / OS
+.idea/
+.DS_Store
+
+# Notebooks
+.ipynb_checkpoints/
