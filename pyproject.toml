@@ -10,3 +10,21 @@ requires-python = ">=3.12"
 dependencies = [
     "pdfplumber>=0.11.10",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+markers = [
+    "task1: project skeleton and function stubs",
+    "task2: raw page-by-page text extraction",
+    "task3: empty-page handling and logging",
+    "task3_5: logging setup module",
+    "task4a: body-size baseline",
+    "task4b: single-word heading classification",
+    "task4c: grouping words into blocks",
+    "task4: extract_structured integration",
+]

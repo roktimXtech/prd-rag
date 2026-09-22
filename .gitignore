@@ -34,3 +34,6 @@ chroma_db/
 
 # Notebooks
 .ipynb_checkpoints/
+
+CLAUDE.md
+.claude/
