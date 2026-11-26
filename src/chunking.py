@@ -13,6 +13,18 @@ from typing import Literal, TypedDict
 from src.ingestion import DocumentBlock
 
 HEADING_SEPARATOR = " > "
+BLOCK_SEPARATOR = "\n\n"
+
+# Sized for the embedding model, not by feel. all-MiniLM-L6-v2 truncates input
+# at 256 tokens. Prose is ~4 chars/token, Markdown tables nearer 3 (every "|"
+# and "---" is a token). Worst case with a ~70-char heading header:
+# (600 + 70) / 3 ~= 223 tokens < 256. At 800 chars it would be ~290: the tail
+# would be silently cut off and never retrievable. Verified with the real
+# tokenizer in Epic 3.
+DEFAULT_CHUNK_SIZE = 600
+# Overlap repeats the end of one chunk at the start of the next, so a sentence
+# cut at a boundary still appears whole in at least one chunk. ~15% is typical.
+DEFAULT_OVERLAP = 100
 
 
 class Chunk(TypedDict):
@@ -96,3 +108,101 @@ def embedding_text(chunk: Chunk) -> str:
     if not chunk["heading_path"]:
         return chunk["text"]
     return HEADING_SEPARATOR.join(chunk["heading_path"]) + "\n\n" + chunk["text"]
+
+
+# ---------------------------------------------------------------------------
+# Strategy 1 (baseline): fixed-size character windows with overlap
+# ---------------------------------------------------------------------------
+
+
+def fixed_size_chunks(
+    blocks: list[DocumentBlock],
+    source: str,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    overlap: int = DEFAULT_OVERLAP,
+) -> list[Chunk]:
+    """Slide a fixed-size window over the whole document's text.
+
+    Deliberately structure-blind: blocks are joined into one long string and
+    cut every ~chunk_size characters, ignoring headings and tables. That makes
+    it the baseline the heading-aware chunker (Task 3) has to beat. Its known
+    weaknesses, visible on the demo PRD:
+      - a chunk can straddle two sections (its heading_path only names the
+        section it *starts* in),
+      - a Markdown table can be cut mid-row, separating values from headers.
+
+    Cuts are snapped to whitespace so words are never split (unless a single
+    "word" is longer than chunk_size, which then gets a hard cut).
+    """
+    if chunk_size <= 0:
+        raise ValueError(f"chunk_size must be positive, got {chunk_size}")
+    if not 0 <= overlap < chunk_size:
+        raise ValueError(f"overlap must be in [0, chunk_size), got {overlap}")
+
+    text, spans = _join_blocks(blocks)
+    paths = heading_paths(blocks)
+    chunks: list[Chunk] = []
+
+    start = 0
+    while start < len(text):
+        end = _cut_point(text, start, chunk_size)
+        piece = text[start:end].strip()
+        if piece:
+            covered = [i for i, (s, e) in enumerate(spans) if s < end and e > start]
+            kind = "table" if all(blocks[i]["type"] == "table" for i in covered) else "text"
+            chunks.append(make_chunk(
+                source,
+                len(chunks),
+                piece,
+                pages=[blocks[i]["page"] for i in covered],
+                heading_path=paths[covered[0]],  # section the chunk STARTS in
+                kind=kind,
+            ))
+        if end >= len(text):
+            break
+        start = _next_start(text, start, end, overlap)
+    return chunks
+
+
+def _join_blocks(blocks: list[DocumentBlock]) -> tuple[str, list[tuple[int, int]]]:
+    """Concatenate block texts, remembering where each block landed.
+
+    Returns the full text and, per block, its (start, end) character offsets,
+    so any slice of the text can be mapped back to its blocks (for pages and
+    heading paths).
+    """
+    parts: list[str] = []
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for i, block in enumerate(blocks):
+        if i:
+            parts.append(BLOCK_SEPARATOR)
+            pos += len(BLOCK_SEPARATOR)
+        parts.append(block["text"])
+        spans.append((pos, pos + len(block["text"])))
+        pos += len(block["text"])
+    return "".join(parts), spans
+
+
+def _cut_point(text: str, start: int, chunk_size: int) -> int:
+    """End offset for a window starting at `start`: as far as chunk_size allows,
+    pulled back to the last whitespace so no word is split."""
+    hard_end = start + chunk_size
+    if hard_end >= len(text):
+        return len(text)
+    if text[hard_end].isspace():
+        return hard_end  # the window ends exactly at a word boundary
+    # Search only the back half of the window: snapping further back would
+    # make chunks much smaller than asked for.
+    snap = max(text.rfind(c, start + chunk_size // 2, hard_end) for c in " \n\t")
+    return snap if snap != -1 else hard_end  # one giant "word": hard cut
+
+
+def _next_start(text: str, start: int, end: int, overlap: int) -> int:
+    """Where the next window begins: `overlap` chars before this one ended,
+    moved forward to the start of a word so the next chunk doesn't begin
+    with half a word."""
+    nxt = end - overlap
+    while nxt < end and nxt > 0 and not text[nxt - 1].isspace():
+        nxt += 1
+    return max(nxt, start + 1)  # always make progress, even with odd inputs

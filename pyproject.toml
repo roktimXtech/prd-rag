@@ -33,4 +33,5 @@ markers = [
     "task8: JSON cache with content-hash invalidation",
     "task9: gap coverage (empty pages, mixed docs, wiring)",
     "e2task1: chunk data structure, heading levels and paths",
+    "e2task2: fixed-size chunking with overlap",
 ]

@@ -149,3 +149,180 @@ def test_embedding_text_prepends_heading_path():
     c = make_chunk("x.pdf", 0, "Developers can send...", [2], ["4. Functional", "4.1 Sending"])
     assert embedding_text(c) == "4. Functional > 4.1 Sending\n\nDevelopers can send..."
     assert embedding_text(make_chunk("x.pdf", 1, "preamble", [1], [])) == "preamble"
+
+
+# ---------------------------------------------------------------------------
+# Epic 2, Task 2: fixed-size chunking with overlap (baseline)
+# ---------------------------------------------------------------------------
+
+# Conservative chars-per-token for MiniLM's 256-token input limit (see
+# DEFAULT_CHUNK_SIZE). Epic 3 replaces this estimate with the real tokenizer.
+WORST_CASE_CHARS_PER_TOKEN = 3
+MODEL_MAX_TOKENS = 256
+
+
+@pytest.fixture(scope="module")
+def demo_blocks():
+    from src.ingestion import extract_structured
+
+    return extract_structured(DEMO_PDF)
+
+
+@pytest.fixture(scope="module")
+def fixed_chunks(demo_blocks):
+    from src.chunking import fixed_size_chunks
+
+    return fixed_size_chunks(demo_blocks, DEMO_PDF)
+
+
+def _long_doc(n_words=400):
+    """One page of numbered words: easy to check nothing is lost or split."""
+    return [body(" ".join(f"w{i}" for i in range(n_words)))]
+
+
+@pytest.mark.e2task2
+@pytest.mark.parametrize("size,overlap", [(0, 0), (-5, 0), (100, 100), (100, 150), (100, -1)])
+def test_invalid_size_or_overlap_is_rejected(size, overlap):
+    from src.chunking import fixed_size_chunks
+
+    with pytest.raises(ValueError):
+        fixed_size_chunks([body("x")], "x.pdf", chunk_size=size, overlap=overlap)
+
+
+@pytest.mark.e2task2
+def test_empty_document_gives_no_chunks():
+    from src.chunking import fixed_size_chunks
+
+    assert fixed_size_chunks([], "x.pdf") == []
+
+
+@pytest.mark.e2task2
+def test_short_document_is_one_chunk():
+    from src.chunking import fixed_size_chunks
+
+    (c,) = fixed_size_chunks([h("1. Intro", 1), body("Short.")], "x.pdf")
+    assert c["text"] == "1. Intro\n\nShort."
+    assert c["heading_path"] == ["1. Intro"]
+
+
+@pytest.mark.e2task2
+@pytest.mark.parametrize("size,overlap", [(50, 0), (50, 10), (120, 30), (600, 100)])
+def test_no_chunk_exceeds_chunk_size(size, overlap):
+    from src.chunking import fixed_size_chunks
+
+    chunks = fixed_size_chunks(_long_doc(), "x.pdf", chunk_size=size, overlap=overlap)
+    assert all(len(c["text"]) <= size for c in chunks)
+
+
+@pytest.mark.e2task2
+def test_words_are_never_split():
+    from src.chunking import fixed_size_chunks
+
+    vocab = {f"w{i}" for i in range(400)}
+    for c in fixed_size_chunks(_long_doc(), "x.pdf", chunk_size=50, overlap=15):
+        assert set(c["text"].split()) <= vocab, f"split word in {c['text']!r}"
+
+
+@pytest.mark.e2task2
+def test_no_text_is_lost_between_chunks():
+    from src.chunking import fixed_size_chunks
+
+    seen = set()
+    for c in fixed_size_chunks(_long_doc(), "x.pdf", chunk_size=50, overlap=0):
+        seen |= set(c["text"].split())
+    assert seen == {f"w{i}" for i in range(400)}
+
+
+@pytest.mark.e2task2
+def test_zero_overlap_repeats_nothing():
+    from src.chunking import fixed_size_chunks
+
+    words = [w for c in fixed_size_chunks(_long_doc(), "x.pdf", 50, 0) for w in c["text"].split()]
+    assert len(words) == len(set(words)) == 400
+
+
+@pytest.mark.e2task2
+def test_consecutive_chunks_overlap():
+    """The start of each chunk repeats text from the end of the previous one."""
+    from src.chunking import fixed_size_chunks
+
+    chunks = fixed_size_chunks(_long_doc(), "x.pdf", chunk_size=100, overlap=30)
+    for prev, nxt in zip(chunks, chunks[1:]):
+        shared = set(prev["text"].split()[-6:]) & set(nxt["text"].split()[:6])
+        assert shared, f"no overlap between {prev['text'][-40:]!r} and {nxt['text'][:40]!r}"
+
+
+@pytest.mark.e2task2
+def test_overlap_never_exceeds_the_requested_amount():
+    from src.chunking import fixed_size_chunks
+
+    chunks = fixed_size_chunks(_long_doc(), "x.pdf", chunk_size=100, overlap=30)
+    for prev, nxt in zip(chunks, chunks[1:]):
+        shared = [w for w in nxt["text"].split() if w in set(prev["text"].split())]
+        assert len(" ".join(shared)) <= 30
+
+
+@pytest.mark.e2task2
+def test_overlong_single_word_gets_a_hard_cut_and_terminates():
+    from src.chunking import fixed_size_chunks
+
+    chunks = fixed_size_chunks([body("x" * 250)], "x.pdf", chunk_size=100, overlap=20)
+    assert all(len(c["text"]) <= 100 for c in chunks)
+    assert "".join(c["text"] for c in chunks).count("x") >= 250
+
+
+@pytest.mark.e2task2
+def test_chunk_ids_are_sequential_and_unique(fixed_chunks):
+    ids = [c["chunk_id"] for c in fixed_chunks]
+    assert len(ids) == len(set(ids))
+    assert [int(i.split(":")[1]) for i in ids] == list(range(len(ids)))
+
+
+@pytest.mark.e2task2
+def test_chunking_is_deterministic(demo_blocks, fixed_chunks):
+    from src.chunking import fixed_size_chunks
+
+    assert fixed_size_chunks(demo_blocks, DEMO_PDF) == fixed_chunks
+
+
+@pytest.mark.e2task2
+def test_demo_chunks_cover_every_page(fixed_chunks):
+    assert sorted({p for c in fixed_chunks for p in c["pages"]}) == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.e2task2
+def test_chunk_spanning_a_page_break_lists_both_pages(fixed_chunks):
+    assert any(len(c["pages"]) > 1 for c in fixed_chunks)
+    for c in fixed_chunks:
+        assert c["pages"] == sorted(set(c["pages"]))
+
+
+@pytest.mark.e2task2
+def test_demo_chunks_stay_under_the_embedding_model_limit(fixed_chunks):
+    """Estimated tokens of what we'll embed (header + text) must fit in 256."""
+    from src.chunking import embedding_text
+
+    for c in fixed_chunks:
+        est = len(embedding_text(c)) / WORST_CASE_CHARS_PER_TOKEN
+        assert est <= MODEL_MAX_TOKENS, f"{c['chunk_id']} ~{est:.0f} tokens"
+
+
+@pytest.mark.e2task2
+def test_heading_path_is_the_section_the_chunk_starts_in():
+    from src.chunking import fixed_size_chunks
+
+    blocks = [h("A", 1), body("a " * 40), h("B", 1), body("b " * 40)]
+    chunks = fixed_size_chunks(blocks, "x.pdf", chunk_size=60, overlap=0)
+    assert chunks[0]["heading_path"] == ["A"]
+    assert chunks[-1]["heading_path"] == ["B"]
+
+
+@pytest.mark.e2task2
+def test_kind_is_table_only_when_the_chunk_is_purely_table():
+    from src.chunking import fixed_size_chunks
+
+    table = {"text": "| A |\n| --- |\n| 1 |", "type": "table", "page": 1, "rows": [["A"], ["1"]]}
+    (only_table,) = fixed_size_chunks([table], "x.pdf")
+    (mixed,) = fixed_size_chunks([body("intro"), table], "x.pdf")
+    assert only_table["kind"] == "table"
+    assert mixed["kind"] == "text"
