@@ -30,4 +30,5 @@ markers = [
     "task5: table extraction",
     "task6: combined ordered block structure",
     "task7: cleaning extraction artifacts",
+    "task8: JSON cache with content-hash invalidation",
 ]
