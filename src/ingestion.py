@@ -72,8 +72,12 @@ def extract_structured(filepath: str) -> list[DocumentBlock]:
     with pdfplumber.open(filepath) as f:
         for page in f.pages:
             tables = _page_tables(page)
+            raw_words = page.extract_words(extra_attrs=["size", "fontname"])
+            if not raw_words and not tables:
+                # Blank or scanned (image-only) page: nothing pdfplumber can read.
+                logger.warning("No extractable text on page %d", page.page_number)
             words = [
-                w for w in page.extract_words(extra_attrs=["size", "fontname"])
+                w for w in raw_words
                 if not any(_inside(w, t["bbox"]) for t in tables)
             ]
             pages.append({
@@ -91,6 +95,12 @@ def extract_structured(filepath: str) -> list[DocumentBlock]:
         p["words"] = _join_hyphenated(p["words"])
 
     all_words = [w for p in pages for w in p["words"]]
+    if not all_words and not any(p["tables"] for p in pages):
+        # Every page was empty: almost certainly a scanned PDF. Say so loudly,
+        # otherwise the pipeline would carry on and "answer" from nothing.
+        logger.warning(
+            "No extractable text in %s - is it a scanned PDF? OCR would be needed.", filepath
+        )
     if not all_words:
         # Nothing but tables (or nothing at all): there's no body text to
         # measure a baseline from, and no words to classify with it anyway.

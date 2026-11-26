@@ -1250,3 +1250,117 @@ def test_goals_bullets_form_one_body_block_under_their_heading(blocks):
 def test_demo_headings_are_all_real_section_headings(blocks):
     headings = [b["text"] for b in blocks if b["type"] == "heading"]
     assert len(headings) == 18, headings
+
+
+# ---------------------------------------------------------------------------
+# Task 9: gap coverage - empty pages, mixed documents, cleanup wiring
+# ---------------------------------------------------------------------------
+# Helpers (word, FakePage, FakeTable, fake_pdf) live in tests/conftest.py.
+
+from tests.conftest import FakePage, FakeTable, word  # noqa: E402
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.mark.task9
+def test_structured_warns_about_each_empty_page_of_the_edge_pdf(caplog):
+    from src.ingestion import extract_structured
+
+    blocks = extract_structured(EDGE_PDF)
+    assert [(b["type"], b["page"]) for b in blocks] == [("body", 1)]
+    msgs = _warnings(caplog)
+    assert any("page 2" in m for m in msgs) and any("page 3" in m for m in msgs)
+    assert not any("page 1" in m for m in msgs)
+
+
+@pytest.mark.task9
+def test_structured_demo_pdf_logs_no_warnings(caplog):
+    from src.ingestion import extract_structured
+
+    extract_structured(DEMO_PDF)
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.task9
+def test_table_only_page_is_not_reported_as_empty(fake_pdf, caplog):
+    from src.ingestion import extract_structured
+
+    fake_pdf([
+        FakePage(1, words=[word("intro", 100)]),
+        FakePage(2, tables=[FakeTable([["A"], ["1"]], (60.0, 60.0, 300.0, 200.0))]),
+    ])
+    extract_structured("fake.pdf")
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.task9
+def test_fully_empty_document_returns_nothing_and_suggests_ocr(fake_pdf, caplog):
+    from src.ingestion import extract_structured
+
+    fake_pdf([FakePage(1), FakePage(2)])
+    assert extract_structured("scan.pdf") == []
+    msgs = _warnings(caplog)
+    assert sum("No extractable text on page" in m for m in msgs) == 2
+    assert any("scanned" in m and "scan.pdf" in m for m in msgs)
+
+
+@pytest.mark.task9
+def test_mixed_document_text_table_empty_page_text(fake_pdf, caplog):
+    """Text + table on p1, blank p2, text on p3: order, pages and warnings all right."""
+    from src.ingestion import extract_structured
+
+    fake_pdf([
+        FakePage(1, words=[
+            word("Data", 60, size=14, bold=True),
+            word("fields", 90), word("below", 90, x0=110),
+            word("id", 120),                       # inside the table -> excluded
+            word("after", 300), word("table", 300, x0=110),
+        ], tables=[FakeTable([["Field"], ["id"]], (60.0, 115.0, 300.0, 200.0))]),
+        FakePage(2),
+        FakePage(3, words=[word("closing", 100), word("text", 100, x0=120)]),
+    ])
+    blocks = extract_structured("fake.pdf")
+    assert [(b["page"], b["type"], b["text"].splitlines()[0]) for b in blocks] == [
+        (1, "heading", "Data"),
+        (1, "body", "fields below"),
+        (1, "table", "| Field |"),
+        (1, "body", "after table"),
+        (3, "body", "closing text"),
+    ]
+    assert [m for m in _warnings(caplog) if "page" in m] == ["No extractable text on page 2"]
+
+
+@pytest.mark.task9
+def test_cleanup_steps_are_wired_into_extract_structured(fake_pdf):
+    """Unit tests cover each cleanup alone; this checks extract_structured runs them."""
+    from src.ingestion import extract_structured
+
+    def page(n, body):
+        return FakePage(n, words=[
+            word("(cid:127)", 100, size=12),       # bullet glyph
+            *body,
+            word("Page", 770), word(str(n), 770, x0=100),  # running footer
+        ])
+
+    fake_pdf([
+        page(1, [word("notifi-", 100, x0=90), word("cation", 114), word("works", 114, x0=110)]),
+        page(2, [word("second", 100, x0=90)]),
+        page(3, [word("third", 100, x0=90)]),
+    ])
+    text = " ".join(b["text"] for b in extract_structured("fake.pdf"))
+    assert text == "notification works second third"
+
+
+@pytest.mark.task9
+def test_main_prints_blocks_and_summary(tmp_path, monkeypatch, capsys):
+    import main
+    from src.cache import load_or_extract
+
+    monkeypatch.setattr(main, "load_or_extract", lambda p: load_or_extract(p, tmp_path))
+    monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF])
+    main.main()
+    out = capsys.readouterr().out
+    assert "p1   heading  1. Overview" in out
+    assert out.rstrip().endswith("33 blocks: 10 body, 18 heading, 5 table")
