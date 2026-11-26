@@ -28,6 +28,7 @@ class DocumentBlock(TypedDict):
     type: BlockType
     page: int
     rows: NotRequired[list[list[str]]]  # tables only: the structured cells (rows[0] = header)
+    level: NotRequired[int]  # headings only: 1 = largest heading font in the document
 
 class TableBlock(TypedDict):
     rows: list[list[str]]  # rows[0] is the header row
@@ -106,12 +107,23 @@ def extract_structured(filepath: str) -> list[DocumentBlock]:
         # measure a baseline from, and no words to classify with it anyway.
         return [_table_to_block(t) for p in pages for t in p["tables"]]
     baseline = _body_baseline(all_words)
+    levels = _heading_levels(all_words, baseline)
 
     # Pass 2: classify and interleave, page by page.
     blocks: list[DocumentBlock] = []
     for p in pages:
-        blocks.extend(_interleave(p["words"], p["tables"], baseline, p["page"]))
+        blocks.extend(_interleave(p["words"], p["tables"], baseline, p["page"], levels))
     return blocks
+
+def _heading_levels(words: list[WordDict], baseline: float) -> dict[float, int]:
+    """Map each heading font size to a level: biggest = 1, next = 2, ...
+
+    Demo PRD: 18pt -> 1 ("1. Overview"), 14pt -> 2 ("4.1 Notification Sending").
+    A bold heading at body size gets the deepest level, which is usually right.
+    Like the baseline, this is derived from the document, not hardcoded.
+    """
+    sizes = {round(w["size"], 1) for w in words if _is_heading(w, baseline)}
+    return {size: i for i, size in enumerate(sorted(sizes, reverse=True), start=1)}
 
 def _strip_cid(text: str) -> str:
     """Remove "(cid:###)" glyph placeholders and tidy the leftover whitespace."""
@@ -212,7 +224,11 @@ def _inside(word: WordDict, bbox: tuple[float, float, float, float]) -> bool:
     return x0 <= cx <= x1 and top <= cy <= bottom
 
 def _interleave(
-    words: list[WordDict], tables: list[TableBlock], baseline: float, page: int
+    words: list[WordDict],
+    tables: list[TableBlock],
+    baseline: float,
+    page: int,
+    heading_levels: dict[float, int] | None = None,
 ) -> list[DocumentBlock]:
     """Place each table between the text above it and the text below it.
 
@@ -228,9 +244,9 @@ def _interleave(
         table_top = table["bbox"][1]
         above = [w for w in remaining if w.get("top", 0.0) < table_top]
         remaining = [w for w in remaining if w.get("top", 0.0) >= table_top]
-        blocks.extend(_group_words(above, baseline, page))
+        blocks.extend(_group_words(above, baseline, page, heading_levels))
         blocks.append(_table_to_block(table))
-    blocks.extend(_group_words(remaining, baseline, page))
+    blocks.extend(_group_words(remaining, baseline, page, heading_levels))
     return blocks
 
 def _table_to_block(table: TableBlock) -> DocumentBlock:
@@ -322,7 +338,16 @@ def _starts_new_heading(
     return top - prev_bottom > HEADING_GAP_RATIO * size
 
 
-def _group_words(words: list[WordDict], baseline: float, page: int) -> list[DocumentBlock]:
+def _group_words(
+    words: list[WordDict],
+    baseline: float,
+    page: int,
+    heading_levels: dict[float, int] | None = None,
+) -> list[DocumentBlock]:
+    """Merge consecutive same-type words into blocks.
+
+    If heading_levels (font size -> level) is given, heading blocks get a "level".
+    """
     blocks: list[DocumentBlock] = []
     pending: list[str] = []
     pending_type: Literal["heading", "body"] | None = None
@@ -334,7 +359,11 @@ def _group_words(words: list[WordDict], baseline: float, page: int) -> list[Docu
         if pending_type is not None:
             text = " ".join(pending).strip()
             if text:
-                blocks.append(DocumentBlock(text=text, type=pending_type, page=page))
+                block = DocumentBlock(text=text, type=pending_type, page=page)
+                # A heading block is always one font size (size changes split it).
+                if pending_type == "heading" and heading_levels and pending_size in heading_levels:
+                    block["level"] = heading_levels[pending_size]
+                blocks.append(block)
         pending = []
         pending_type = None
         pending_size = None

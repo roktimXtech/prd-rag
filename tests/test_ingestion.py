@@ -755,8 +755,10 @@ def test_returns_a_non_trivial_list_of_blocks(blocks):
 @pytest.mark.task4
 def test_every_block_has_the_required_shape(blocks):
     # Task 6 added "table" blocks, which also carry their structured "rows".
+    # Epic 2 Task 1 added "level" to headings (for heading paths).
+    extra = {"table": {"rows"}, "heading": {"level"}, "body": set()}
     for i, b in enumerate(blocks):
-        expected_keys = {"text", "type", "page"} | ({"rows"} if b["type"] == "table" else set())
+        expected_keys = {"text", "type", "page"} | extra.get(b["type"], set())
         assert set(b) == expected_keys, f"block {i} has keys {set(b)}"
         assert isinstance(b["text"], str), f"block {i} text is {type(b['text'])}"
         assert b["type"] in ("heading", "body", "table"), f"block {i} type is {b['type']!r}"
@@ -776,6 +778,7 @@ def test_first_block_is_the_document_title(blocks):
         "text": "Product Requirements Document",
         "type": "heading",
         "page": 1,
+        "level": 1,
     }
 
 
@@ -881,7 +884,7 @@ def test_baseline_is_derived_not_hardcoded():
         ingestion.pdfplumber.open = original
 
     assert result == [
-        {"text": "BIG", "type": "heading", "page": 1},
+        {"text": "BIG", "type": "heading", "page": 1, "level": 1},
         {"text": "this is body text", "type": "body", "page": 1},
     ], f"got {result}"
 
