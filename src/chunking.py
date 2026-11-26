@@ -7,10 +7,13 @@ understood and cited on its own, away from the rest of the document.
 """
 
 import hashlib
+import logging
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from src.ingestion import DocumentBlock
+from src.ingestion import DocumentBlock, table_to_markdown
+
+logger = logging.getLogger(__name__)
 
 HEADING_SEPARATOR = " > "
 BLOCK_SEPARATOR = "\n\n"
@@ -247,7 +250,8 @@ def heading_aware_chunks(
       2. A section longer than chunk_size is split with the same overlapping
          windows as the baseline - but only *within* that section.
       3. Each table is a chunk of its own, never merged with prose, so its rows
-         stay with their header row. (Splitting oversized tables: Task 4.)
+         stay with their header row. Oversized tables are split by row with
+         the header repeated in every piece (see table_pieces).
       4. Heading text is NOT repeated in chunk text: it lives in heading_path
          and reaches the embedding via embedding_text(). The exception is a
          heading with nothing under it (e.g. the PRD's subtitle), which becomes
@@ -280,7 +284,8 @@ def heading_aware_chunks(
                 add(block["text"], [block["page"]], paths[i], "text")
         elif block["type"] == "table":
             flush_prose()
-            add(block["text"], [block["page"]], paths[i], "table")
+            for piece in table_pieces(block, chunk_size, overlap):
+                add(piece, [block["page"]], paths[i], "table")
         else:
             prose.append(i)
     flush_prose()
@@ -299,3 +304,61 @@ def _is_empty_leaf(i: int, blocks: list[DocumentBlock], paths: list[list[str]]) 
         return True
     nxt = blocks[i + 1]
     return nxt["type"] == "heading" and paths[i + 1][: len(paths[i])] != paths[i]
+
+
+# ---------------------------------------------------------------------------
+# Table chunking: whole if it fits, otherwise split by row with header repeated
+# ---------------------------------------------------------------------------
+
+
+def table_pieces(block: DocumentBlock, chunk_size: int, overlap: int = 0) -> list[str]:
+    """Chunk texts for one table block.
+
+    - Fits in chunk_size -> the whole table, unchanged (every demo PRD table).
+    - Too big -> groups of whole rows, each re-rendered as a complete Markdown
+      table WITH the header row. A piece like "| status | Enum(...) | ... |" is
+      meaningless on its own; with "| Field | Type | Description |" above it,
+      the LLM (and the embedding) can tell which value is the field, the type,
+      and the description.
+    - No overlap between pieces: rows are self-contained, so repeating rows
+      would only duplicate content. (`overlap` is used only by the fallback.)
+    - Fallback: a single row too long to fit even alone (or a table block with
+      no structured rows) can't be split by row, so its text is windowed like
+      prose. Structure is lost for that piece, but the content still gets
+      embedded instead of being silently truncated by the model.
+    """
+    text = block["text"]
+    rows = block.get("rows")
+    if len(text) <= chunk_size:
+        return [text]
+    if not rows:
+        return _window_texts(text, chunk_size, overlap)
+
+    header, *body = rows
+    pieces: list[str] = []
+    current: list[list[str]] = []
+
+    def emit(group: list[list[str]]) -> None:
+        rendered = table_to_markdown([header, *group])
+        if len(rendered) <= chunk_size:
+            pieces.append(rendered)
+        else:  # header + one row already too long
+            logger.warning(
+                "Table row too long to keep as a table (%d chars > %d); splitting it as text",
+                len(rendered), chunk_size,
+            )
+            pieces.extend(_window_texts(rendered, chunk_size, overlap))
+
+    for row in body:
+        # Greedy packing: add rows while the rendered table still fits.
+        if current and len(table_to_markdown([header, *current, row])) > chunk_size:
+            emit(current)
+            current = []
+        current.append(row)
+    if current or not body:
+        emit(current)
+    return pieces
+
+
+def _window_texts(text: str, chunk_size: int, overlap: int) -> list[str]:
+    return [text[s:e].strip() for s, e in _windows(text, chunk_size, overlap)]

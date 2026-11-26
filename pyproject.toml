@@ -35,4 +35,5 @@ markers = [
     "e2task1: chunk data structure, heading levels and paths",
     "e2task2: fixed-size chunking with overlap",
     "e2task3: heading-aware chunking",
+    "e2task4: table chunking (whole vs split by row)",
 ]

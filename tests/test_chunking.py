@@ -511,3 +511,128 @@ def test_demo_ids_sequential_and_deterministic(demo_blocks, section_chunks):
 
     assert [int(c["chunk_id"].split(":")[1]) for c in section_chunks] == list(range(16))
     assert heading_aware_chunks(demo_blocks, DEMO_PDF) == section_chunks
+
+
+# ---------------------------------------------------------------------------
+# Epic 2, Task 4: table chunking (whole vs. split by row)
+# ---------------------------------------------------------------------------
+
+HEADER = ["Field", "Type", "Description"]
+
+
+def big_table(n_rows=40, page=3):
+    from src.ingestion import table_to_markdown
+
+    rows = [HEADER] + [[f"field_{i}", "String", f"Description of field number {i}"] for i in range(n_rows)]
+    return {"text": table_to_markdown(rows), "type": "table", "page": page, "rows": rows}
+
+
+def _body_lines(piece):
+    """Data rows of a Markdown table piece (skip header + separator)."""
+    return piece.splitlines()[2:]
+
+
+@pytest.mark.e2task4
+def test_table_that_fits_is_returned_whole_and_unchanged():
+    from src.chunking import table_pieces
+
+    t = big_table(3)
+    assert table_pieces(t, chunk_size=600) == [t["text"]]
+
+
+@pytest.mark.e2task4
+def test_big_table_splits_into_pieces_within_size():
+    from src.chunking import table_pieces
+
+    pieces = table_pieces(big_table(40), chunk_size=600)
+    assert len(pieces) > 1
+    assert all(len(p) <= 600 for p in pieces)
+
+
+@pytest.mark.e2task4
+def test_every_piece_repeats_the_header_and_separator():
+    from src.chunking import table_pieces
+
+    for p in table_pieces(big_table(40), chunk_size=600):
+        assert p.splitlines()[:2] == ["| Field | Type | Description |", "| --- | --- | --- |"]
+
+
+@pytest.mark.e2task4
+def test_rows_are_never_cut_and_each_appears_once_in_order():
+    from src.chunking import table_pieces
+    from src.ingestion import table_to_markdown
+
+    t = big_table(40)
+    expected = table_to_markdown(t["rows"]).splitlines()[2:]
+    got = [line for p in table_pieces(t, chunk_size=600) for line in _body_lines(p)]
+    assert got == expected  # whole rows, no duplicates, no gaps, original order
+
+
+@pytest.mark.e2task4
+def test_pieces_are_packed_greedily():
+    """Each piece except the last is full: adding its next row would overflow."""
+    from src.chunking import table_pieces
+    from src.ingestion import table_to_markdown
+
+    t = big_table(40)
+    pieces = table_pieces(t, chunk_size=600)
+    body_rows = t["rows"][1:]
+    used = 0
+    for p in pieces[:-1]:
+        n = len(_body_lines(p))
+        used += n
+        assert len(table_to_markdown([HEADER, *body_rows[used - n:used + 1]])) > 600
+
+
+@pytest.mark.e2task4
+def test_oversized_single_row_falls_back_to_text_windows_with_warning(caplog):
+    from src.chunking import table_pieces
+    from src.ingestion import table_to_markdown
+
+    rows = [HEADER, ["ok", "String", "short"], ["huge", "Text", "word " * 200]]
+    t = {"text": table_to_markdown(rows), "type": "table", "page": 1, "rows": rows}
+    pieces = table_pieces(t, chunk_size=200, overlap=20)
+    assert all(len(p) <= 200 for p in pieces)
+    assert pieces[0] == table_to_markdown(rows[:2])  # normal rows still a proper table
+    assert any("too long" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+    assert sum(p.count("word") for p in pieces) >= 200  # content kept, not dropped
+
+
+@pytest.mark.e2task4
+def test_table_block_without_rows_falls_back_to_text_windows():
+    from src.chunking import table_pieces
+
+    t = {"text": "| a |\n" * 100, "type": "table", "page": 1}
+    pieces = table_pieces(t, chunk_size=120, overlap=0)
+    assert len(pieces) > 1 and all(len(p) <= 120 for p in pieces)
+
+
+@pytest.mark.e2task4
+def test_split_table_chunks_share_path_page_and_kind():
+    from src.chunking import heading_aware_chunks
+
+    blocks = [h("5. Data", 1), h("5.9 Big", 2), big_table(40, page=7), body("after")]
+    chunks = heading_aware_chunks(blocks, "x.pdf")
+    tables = [c for c in chunks if c["kind"] == "table"]
+    assert len(tables) > 1
+    assert all(c["heading_path"] == ["5. Data", "5.9 Big"] and c["pages"] == [7] for c in tables)
+    assert chunks[-1]["text"] == "after"
+    assert len({c["chunk_id"] for c in chunks}) == len(chunks)
+
+
+@pytest.mark.e2task4
+def test_demo_tables_stay_whole_at_default_size(demo_blocks, section_chunks):
+    assert sum(c["kind"] == "table" for c in section_chunks) == 5
+
+
+@pytest.mark.e2task4
+def test_demo_log_table_splits_with_header_at_small_size(demo_blocks):
+    """Real data: force a split of the 450-char NotificationLog table."""
+    from src.chunking import heading_aware_chunks
+
+    chunks = heading_aware_chunks(demo_blocks, DEMO_PDF, chunk_size=250, overlap=40)
+    log = [c for c in chunks if c["heading_path"][-1] == "5.4 NotificationLog"]
+    assert len(log) == 3
+    assert all(c["text"].startswith("| Field | Type | Description |") for c in log)
+    fields = [line.split("|")[1].strip() for c in log for line in _body_lines(c["text"])]
+    assert fields == ["id", "user_id", "template_id", "channel", "status", "attempt_count", "created_at"]

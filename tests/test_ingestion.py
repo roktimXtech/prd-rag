@@ -1010,9 +1010,9 @@ def test_pdf_without_tables_returns_empty_list():
 
 @pytest.mark.task6
 def test_table_to_markdown_renders_header_separator_and_rows():
-    from src.ingestion import _table_to_markdown
+    from src.ingestion import table_to_markdown
 
-    assert _table_to_markdown([["Field", "Type"], ["id", "UUID"]]) == (
+    assert table_to_markdown([["Field", "Type"], ["id", "UUID"]]) == (
         "| Field | Type |\n"
         "| --- | --- |\n"
         "| id | UUID |"
@@ -1021,9 +1021,9 @@ def test_table_to_markdown_renders_header_separator_and_rows():
 
 @pytest.mark.task6
 def test_table_to_markdown_escapes_pipes_inside_cells():
-    from src.ingestion import _table_to_markdown
+    from src.ingestion import table_to_markdown
 
-    md = _table_to_markdown([["Expr"], ["a|b"]])
+    md = table_to_markdown([["Expr"], ["a|b"]])
     assert md.splitlines()[-1] == "| a\\|b |"
 
 

@@ -251,13 +251,13 @@ def _interleave(
 
 def _table_to_block(table: TableBlock) -> DocumentBlock:
     return DocumentBlock(
-        text=_table_to_markdown(table["rows"]),
+        text=table_to_markdown(table["rows"]),
         type="table",
         page=table["page"],
         rows=table["rows"],
     )
 
-def _table_to_markdown(rows: list[list[str]]) -> str:
+def table_to_markdown(rows: list[list[str]]) -> str:
     """Render rows as a Markdown table (first row = header).
 
     | Field | Type | Description |
