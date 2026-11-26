@@ -326,3 +326,188 @@ def test_kind_is_table_only_when_the_chunk_is_purely_table():
     (mixed,) = fixed_size_chunks([body("intro"), table], "x.pdf")
     assert only_table["kind"] == "table"
     assert mixed["kind"] == "text"
+
+
+# ---------------------------------------------------------------------------
+# Epic 2, Task 3: heading-aware chunking
+# ---------------------------------------------------------------------------
+
+
+def table(text="| A |\n| --- |\n| 1 |", page=1):
+    return {"text": text, "type": "table", "page": page, "rows": [["A"], ["1"]]}
+
+
+@pytest.fixture(scope="module")
+def section_chunks(demo_blocks):
+    from src.chunking import heading_aware_chunks
+
+    return heading_aware_chunks(demo_blocks, DEMO_PDF)
+
+
+def _summary(chunks):
+    return [(c["kind"], c["heading_path"], c["text"]) for c in chunks]
+
+
+@pytest.mark.e2task3
+def test_invalid_sizes_are_rejected():
+    from src.chunking import heading_aware_chunks
+
+    with pytest.raises(ValueError):
+        heading_aware_chunks([body("x")], "x.pdf", chunk_size=100, overlap=100)
+
+
+@pytest.mark.e2task3
+def test_empty_document_gives_no_chunks():
+    from src.chunking import heading_aware_chunks
+
+    assert heading_aware_chunks([], "x.pdf") == []
+
+
+@pytest.mark.e2task3
+def test_each_small_section_is_its_own_chunk():
+    """Short sibling sections are NOT merged, even though they'd fit together."""
+    from src.chunking import heading_aware_chunks
+
+    blocks = [h("4. Func", 1), h("4.1 Send", 2), body("a"), h("4.2 Tmpl", 2), body("b")]
+    assert _summary(heading_aware_chunks(blocks, "x.pdf")) == [
+        ("text", ["4. Func", "4.1 Send"], "a"),
+        ("text", ["4. Func", "4.2 Tmpl"], "b"),
+    ]
+
+
+@pytest.mark.e2task3
+def test_heading_text_lives_in_the_path_not_the_chunk_text():
+    from src.chunking import embedding_text, heading_aware_chunks
+
+    (c,) = heading_aware_chunks([h("1. Overview", 1), body("NotifyHub is...")], "x.pdf")
+    assert c["text"] == "NotifyHub is..."
+    assert embedding_text(c) == "1. Overview\n\nNotifyHub is..."
+
+
+@pytest.mark.e2task3
+def test_consecutive_body_blocks_in_a_section_merge():
+    from src.chunking import heading_aware_chunks
+
+    (c,) = heading_aware_chunks([h("S", 1), body("one", 1), body("two", 2)], "x.pdf")
+    assert c["text"] == "one\n\ntwo"
+    assert c["pages"] == [1, 2]
+
+
+@pytest.mark.e2task3
+def test_long_section_is_split_within_the_section_only():
+    from src.chunking import heading_aware_chunks
+
+    long_text = " ".join(f"w{i}" for i in range(100))
+    blocks = [h("A", 1), body(long_text), h("B", 1), body("short")]
+    chunks = heading_aware_chunks(blocks, "x.pdf", chunk_size=120, overlap=20)
+    a_chunks = [c for c in chunks if c["heading_path"] == ["A"]]
+    assert len(a_chunks) > 1
+    assert all(len(c["text"]) <= 120 for c in chunks)
+    assert all("short" not in c["text"] for c in a_chunks), "split leaked into next section"
+    assert chunks[-1]["heading_path"] == ["B"] and chunks[-1]["text"] == "short"
+    # overlap still applies inside the section
+    assert set(a_chunks[0]["text"].split()[-4:]) & set(a_chunks[1]["text"].split()[:4])
+
+
+@pytest.mark.e2task3
+def test_table_is_its_own_chunk_between_prose():
+    from src.chunking import heading_aware_chunks
+
+    blocks = [h("S", 1), body("before"), table(), body("after")]
+    assert [(c["kind"], c["text"]) for c in heading_aware_chunks(blocks, "x.pdf")] == [
+        ("text", "before"),
+        ("table", "| A |\n| --- |\n| 1 |"),
+        ("text", "after"),
+    ]
+
+
+@pytest.mark.e2task3
+def test_empty_leaf_heading_becomes_a_chunk_but_parent_heading_does_not():
+    from src.chunking import heading_aware_chunks
+
+    blocks = [h("Title", 1), h("Subtitle", 2), h("1. Intro", 1), h("1.1 Sub", 2), body("x"), h("2. Last", 1)]
+    assert _summary(heading_aware_chunks(blocks, "x.pdf")) == [
+        ("text", ["Title", "Subtitle"], "Subtitle"),   # nothing under it -> kept
+        ("text", ["1. Intro", "1.1 Sub"], "x"),          # "1. Intro" is a parent -> path only
+        ("text", ["2. Last"], "2. Last"),                # last block of the document
+    ]
+
+
+@pytest.mark.e2task3
+def test_text_before_the_first_heading_is_kept_with_empty_path():
+    from src.chunking import heading_aware_chunks
+
+    chunks = heading_aware_chunks([body("preamble"), h("1. A", 1), body("a")], "x.pdf")
+    assert _summary(chunks)[0] == ("text", [], "preamble")
+
+
+@pytest.mark.e2task3
+def test_demo_produces_one_chunk_per_section(section_chunks):
+    assert [(c["kind"], c["heading_path"][-1]) for c in section_chunks] == [
+        ("text", "NotifyHub — Unified Notification Service"),
+        ("text", "1. Overview"),
+        ("text", "2. Goals"),
+        ("text", "3. User Roles"),
+        ("table", "3.1 Role Permissions"),
+        ("text", "4.1 Notification Sending"),
+        ("text", "4.2 Notification Templates"),
+        ("text", "4.3 User Preferences"),
+        ("text", "4.4 Delivery Tracking"),
+        ("text", "5. Data Requirements"),
+        ("table", "5.1 User"),
+        ("table", "5.2 NotificationPreference"),
+        ("table", "5.3 Template"),
+        ("table", "5.4 NotificationLog"),
+        ("text", "6. Non-Functional Requirements"),
+        ("text", "7. Out of Scope"),
+    ]
+
+
+@pytest.mark.e2task3
+def test_demo_every_non_heading_block_lands_whole_in_exactly_one_chunk(demo_blocks, section_chunks):
+    """Baseline flaw fixed: no paragraph or table is cut, nothing is duplicated."""
+    for b in demo_blocks:
+        if b["type"] == "heading":
+            continue
+        holders = [c for c in section_chunks if b["text"] in c["text"]]
+        assert len(holders) == 1, f"{b['text'][:40]!r} is in {len(holders)} chunks"
+
+
+@pytest.mark.e2task3
+def test_demo_table_chunks_are_exactly_the_tables(demo_blocks, section_chunks):
+    """Baseline flaw fixed: no table is cut mid-row or mixed with prose."""
+    assert [c["text"] for c in section_chunks if c["kind"] == "table"] == [
+        b["text"] for b in demo_blocks if b["type"] == "table"
+    ]
+
+
+@pytest.mark.e2task3
+def test_demo_template_fields_are_labelled_template(section_chunks):
+    """Baseline flaw fixed: the baseline filed Template fields under 5.2."""
+    for c in section_chunks:
+        if "Human-readable template name" in c["text"]:
+            assert c["heading_path"] == ["5. Data Requirements", "5.3 Template"]
+
+
+@pytest.mark.e2task3
+def test_demo_cross_page_table_keeps_its_page_3_heading(section_chunks):
+    log = next(c for c in section_chunks if "attempt_count" in c["text"])
+    assert log["pages"] == [4]
+    assert log["heading_path"] == ["5. Data Requirements", "5.4 NotificationLog"]
+
+
+@pytest.mark.e2task3
+def test_demo_section_chunks_fit_size_and_model_limit(section_chunks):
+    from src.chunking import DEFAULT_CHUNK_SIZE, embedding_text
+
+    for c in section_chunks:
+        assert len(c["text"]) <= DEFAULT_CHUNK_SIZE
+        assert len(embedding_text(c)) / WORST_CASE_CHARS_PER_TOKEN <= MODEL_MAX_TOKENS
+
+
+@pytest.mark.e2task3
+def test_demo_ids_sequential_and_deterministic(demo_blocks, section_chunks):
+    from src.chunking import heading_aware_chunks
+
+    assert [int(c["chunk_id"].split(":")[1]) for c in section_chunks] == list(range(16))
+    assert heading_aware_chunks(demo_blocks, DEMO_PDF) == section_chunks

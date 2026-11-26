@@ -134,34 +134,53 @@ def fixed_size_chunks(
     Cuts are snapped to whitespace so words are never split (unless a single
     "word" is longer than chunk_size, which then gets a hard cut).
     """
+    _validate_sizes(chunk_size, overlap)
+    text, spans = _join_blocks(blocks)
+    paths = heading_paths(blocks)
+    chunks: list[Chunk] = []
+
+    for start, end in _windows(text, chunk_size, overlap):
+        covered = _covered(spans, start, end)
+        kind = "table" if all(blocks[i]["type"] == "table" for i in covered) else "text"
+        chunks.append(make_chunk(
+            source,
+            len(chunks),
+            text[start:end].strip(),
+            pages=[blocks[i]["page"] for i in covered],
+            heading_path=paths[covered[0]],  # section the chunk STARTS in
+            kind=kind,
+        ))
+    return chunks
+
+
+def _validate_sizes(chunk_size: int, overlap: int) -> None:
     if chunk_size <= 0:
         raise ValueError(f"chunk_size must be positive, got {chunk_size}")
     if not 0 <= overlap < chunk_size:
         raise ValueError(f"overlap must be in [0, chunk_size), got {overlap}")
 
-    text, spans = _join_blocks(blocks)
-    paths = heading_paths(blocks)
-    chunks: list[Chunk] = []
 
+def _windows(text: str, chunk_size: int, overlap: int) -> list[tuple[int, int]]:
+    """(start, end) offsets of overlapping, word-aligned windows over text.
+
+    Shared by both chunkers so they cut text identically. Windows that would
+    contain only whitespace are skipped.
+    """
+    windows: list[tuple[int, int]] = []
     start = 0
     while start < len(text):
         end = _cut_point(text, start, chunk_size)
-        piece = text[start:end].strip()
-        if piece:
-            covered = [i for i, (s, e) in enumerate(spans) if s < end and e > start]
-            kind = "table" if all(blocks[i]["type"] == "table" for i in covered) else "text"
-            chunks.append(make_chunk(
-                source,
-                len(chunks),
-                piece,
-                pages=[blocks[i]["page"] for i in covered],
-                heading_path=paths[covered[0]],  # section the chunk STARTS in
-                kind=kind,
-            ))
+        if text[start:end].strip():
+            windows.append((start, end))
         if end >= len(text):
             break
         start = _next_start(text, start, end, overlap)
-    return chunks
+    return windows
+
+
+def _covered(spans: list[tuple[int, int]], start: int, end: int) -> list[int]:
+    """Indices of the blocks whose text overlaps the [start, end) slice."""
+    return [i for i, (s, e) in enumerate(spans) if s < end and e > start]
 
 
 def _join_blocks(blocks: list[DocumentBlock]) -> tuple[str, list[tuple[int, int]]]:
@@ -206,3 +225,77 @@ def _next_start(text: str, start: int, end: int, overlap: int) -> int:
     while nxt < end and nxt > 0 and not text[nxt - 1].isspace():
         nxt += 1
     return max(nxt, start + 1)  # always make progress, even with odd inputs
+
+
+# ---------------------------------------------------------------------------
+# Strategy 2: heading-aware chunking (one chunk per section)
+# ---------------------------------------------------------------------------
+
+
+def heading_aware_chunks(
+    blocks: list[DocumentBlock],
+    source: str,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    overlap: int = DEFAULT_OVERLAP,
+) -> list[Chunk]:
+    """Chunk along the document's own structure instead of a blind window.
+
+    Rules:
+      1. A chunk never crosses a heading: each section's prose becomes its own
+         chunk, however short. Small chunks match questions precisely and get
+         an exact heading_path.
+      2. A section longer than chunk_size is split with the same overlapping
+         windows as the baseline - but only *within* that section.
+      3. Each table is a chunk of its own, never merged with prose, so its rows
+         stay with their header row. (Splitting oversized tables: Task 4.)
+      4. Heading text is NOT repeated in chunk text: it lives in heading_path
+         and reaches the embedding via embedding_text(). The exception is a
+         heading with nothing under it (e.g. the PRD's subtitle), which becomes
+         a chunk of its own so its text isn't lost.
+    """
+    _validate_sizes(chunk_size, overlap)
+    paths = heading_paths(blocks)
+    chunks: list[Chunk] = []
+    prose: list[int] = []  # indices of consecutive body blocks in the current section
+
+    def add(text: str, pages: list[int], path: list[str], kind: Literal["text", "table"]) -> None:
+        chunks.append(make_chunk(source, len(chunks), text, pages, path, kind))
+
+    def flush_prose() -> None:
+        """Emit the pending section prose as one chunk, or several if too long."""
+        if not prose:
+            return
+        section = [blocks[i] for i in prose]
+        text, spans = _join_blocks(section)
+        path = paths[prose[0]]  # identical for every block in the run
+        for start, end in _windows(text, chunk_size, overlap):
+            covered = _covered(spans, start, end)
+            add(text[start:end].strip(), [section[i]["page"] for i in covered], path, "text")
+        prose.clear()
+
+    for i, block in enumerate(blocks):
+        if block["type"] == "heading":
+            flush_prose()
+            if _is_empty_leaf(i, blocks, paths):
+                add(block["text"], [block["page"]], paths[i], "text")
+        elif block["type"] == "table":
+            flush_prose()
+            add(block["text"], [block["page"]], paths[i], "table")
+        else:
+            prose.append(i)
+    flush_prose()
+    return chunks
+
+
+def _is_empty_leaf(i: int, blocks: list[DocumentBlock], paths: list[list[str]]) -> bool:
+    """True if heading i has no content and no sub-headings under it.
+
+    That's the case when the next block is a heading that *closes* it (its
+    path no longer starts with heading i's path), or the document ends.
+    A parent like "4. Functional Requirements", followed directly by
+    "4.1 ...", is NOT a leaf: its text lives on in its children's paths.
+    """
+    if i + 1 == len(blocks):
+        return True
+    nxt = blocks[i + 1]
+    return nxt["type"] == "heading" and paths[i + 1][: len(paths[i])] != paths[i]
