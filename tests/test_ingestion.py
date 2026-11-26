@@ -682,6 +682,54 @@ def test_block_text_has_no_stray_edge_whitespace():
     assert block["text"] == block["text"].strip()
 
 
+def _positioned(text, size, top, fontname="Helvetica-Bold"):
+    """A word with vertical position, as pdfplumber returns it."""
+    return {"text": text, "size": size, "fontname": fontname, "top": top, "bottom": top + size}
+
+
+@pytest.mark.task4c
+def test_same_size_headings_far_apart_split_into_two_blocks():
+    """Two 14pt headings stacked with a big gap are separate headings."""
+    from src.ingestion import _group_words
+
+    words = [
+        _positioned("4.1", 14.0, 100.0),
+        _positioned("Sending", 14.0, 100.0),
+        _positioned("4.2", 14.0, 130.0),  # gap = 130 - 114 = 16 > 0.5 * 14
+        _positioned("Templates", 14.0, 130.0),
+    ]
+    assert [b["text"] for b in _group_words(words, 10.0, 1)] == ["4.1 Sending", "4.2 Templates"]
+
+
+@pytest.mark.task4c
+def test_wrapped_heading_stays_one_block():
+    """A long heading wrapping onto a tightly spaced next line is one heading."""
+    from src.ingestion import _group_words
+
+    words = [
+        _positioned("6.", 18.0, 60.0),
+        _positioned("Non-Functional", 18.0, 60.0),
+        _positioned("Requirements", 18.0, 82.0),  # gap = 82 - 78 = 4 < 0.5 * 18
+    ]
+    assert _group_words(words, 10.0, 1) == [
+        {"text": "6. Non-Functional Requirements", "type": "heading", "page": 1}
+    ]
+
+
+@pytest.mark.task4c
+def test_body_paragraph_is_not_split_on_line_gaps():
+    """The gap rule applies only to headings; paragraphs stay whole."""
+    from src.ingestion import _group_words
+
+    words = [
+        _positioned("first", 10.0, 100.0, fontname="Helvetica"),
+        _positioned("second", 10.0, 140.0, fontname="Helvetica"),  # large gap
+    ]
+    assert _group_words(words, 10.0, 1) == [
+        {"text": "first second", "type": "body", "page": 1}
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Task 4: heading vs. body detection
 # ---------------------------------------------------------------------------
@@ -706,10 +754,12 @@ def test_returns_a_non_trivial_list_of_blocks(blocks):
 
 @pytest.mark.task4
 def test_every_block_has_the_required_shape(blocks):
+    # Task 6 added "table" blocks, which also carry their structured "rows".
     for i, b in enumerate(blocks):
-        assert set(b) == {"text", "type", "page"}, f"block {i} has keys {set(b)}"
+        expected_keys = {"text", "type", "page"} | ({"rows"} if b["type"] == "table" else set())
+        assert set(b) == expected_keys, f"block {i} has keys {set(b)}"
         assert isinstance(b["text"], str), f"block {i} text is {type(b['text'])}"
-        assert b["type"] in ("heading", "body"), f"block {i} type is {b['type']!r}"
+        assert b["type"] in ("heading", "body", "table"), f"block {i} type is {b['type']!r}"
         assert isinstance(b["page"], int), f"block {i} page is {type(b['page'])}"
 
 
@@ -800,6 +850,7 @@ def test_baseline_is_derived_not_hardcoded():
 
     class FakePage:
         page_number = 1
+        height = 792.0
 
         def extract_words(self, **kwargs):
             return [
@@ -809,6 +860,9 @@ def test_baseline_is_derived_not_hardcoded():
                 word("body", 30.0),
                 word("text", 30.0),
             ]
+
+        def find_tables(self):  # Task 6: extract_structured now looks for tables
+            return []
 
     class FakePDF:
         pages = [FakePage()]
@@ -830,3 +884,369 @@ def test_baseline_is_derived_not_hardcoded():
         {"text": "BIG", "type": "heading", "page": 1},
         {"text": "this is body text", "type": "body", "page": 1},
     ], f"got {result}"
+
+
+# ---------------------------------------------------------------------------
+# Task 5: table extraction
+# ---------------------------------------------------------------------------
+# demo_prd.pdf has 5 ruled tables: role permissions (p1), User,
+# NotificationPreference, Template (p3), NotificationLog (p4).
+
+
+@pytest.mark.task5
+def test_clean_cell_turns_none_into_empty_string():
+    from src.ingestion import _clean_cell
+
+    assert _clean_cell(None) == ""
+
+
+@pytest.mark.task5
+def test_clean_cell_joins_wrapped_lines_and_trims():
+    from src.ingestion import _clean_cell
+
+    assert _clean_cell("  Email subject\nline  (nullable) ") == "Email subject line (nullable)"
+
+
+@pytest.mark.task5
+def test_page_tables_drops_empty_rows_and_empty_tables():
+    from src.ingestion import _page_tables
+
+    class FakeTable:
+        def __init__(self, rows):
+            self._rows = rows
+            self.bbox = (1.04, 2.0, 3.0, 4.0)
+
+        def extract(self):
+            return self._rows
+
+    class FakePage:
+        page_number = 2
+
+        def find_tables(self):
+            return [
+                FakeTable([["A", "B"], [None, None], ["1", None]]),
+                FakeTable([[None, ""]]),  # nothing in it -> skipped
+            ]
+
+    assert _page_tables(FakePage()) == [
+        {"rows": [["A", "B"], ["1", ""]], "page": 2, "bbox": (1.0, 2.0, 3.0, 4.0)}
+    ]
+
+
+@pytest.fixture(scope="module")
+def tables():
+    from src.ingestion import extract_tables
+
+    return extract_tables(DEMO_PDF)
+
+
+@pytest.mark.task5
+def test_finds_all_five_demo_tables_on_the_right_pages(tables):
+    assert [t["page"] for t in tables] == [1, 3, 3, 3, 4]
+
+
+@pytest.mark.task5
+def test_every_table_has_the_required_shape(tables):
+    for i, t in enumerate(tables):
+        assert set(t) == {"rows", "page", "bbox"}, f"table {i} has keys {set(t)}"
+        assert len(t["bbox"]) == 4
+        assert all(isinstance(c, str) for row in t["rows"] for c in row)
+
+
+@pytest.mark.task5
+def test_rows_are_rectangular(tables):
+    """Every row has the same number of columns as the header."""
+    for i, t in enumerate(tables):
+        widths = {len(row) for row in t["rows"]}
+        assert len(widths) == 1, f"table {i} has ragged rows: {widths}"
+
+
+@pytest.mark.task5
+def test_role_permissions_table_is_intact(tables):
+    assert tables[0]["rows"] == [
+        ["Role", "Manage Templates", "Send Notifications", "View Delivery Logs", "Manage Own Preferences"],
+        ["Admin", "Yes", "Yes", "Yes", "Yes"],
+        ["Developer", "No", "Yes", "Yes", "Yes"],
+        ["End User", "No", "No", "No", "Yes"],
+    ]
+
+
+@pytest.mark.task5
+def test_data_tables_share_the_field_type_description_header(tables):
+    for t in tables[1:]:
+        assert t["rows"][0] == ["Field", "Type", "Description"]
+
+
+@pytest.mark.task5
+def test_cell_containing_commas_stays_one_cell(tables):
+    """Enum lists with commas must not be split across columns."""
+    log = tables[4]
+    status = next(row for row in log["rows"] if row[0] == "status")
+    assert status == ["status", "Enum(queued, sent, delivered, failed, skipped)", "Current delivery status"]
+
+
+@pytest.mark.task5
+def test_table_bbox_sits_below_its_section_heading(tables):
+    """User table (p3) starts below '5.1 User' heading at top=134.9."""
+    x0, top, x1, bottom = tables[1]["bbox"]
+    assert x0 < x1 and top < bottom
+    assert top > 134.9
+
+
+@pytest.mark.task5
+def test_pdf_without_tables_returns_empty_list():
+    from src.ingestion import extract_tables
+
+    assert extract_tables(EDGE_PDF) == []
+
+
+# ---------------------------------------------------------------------------
+# Task 6: one ordered, typed block structure (headings + body + tables)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.task6
+def test_table_to_markdown_renders_header_separator_and_rows():
+    from src.ingestion import _table_to_markdown
+
+    assert _table_to_markdown([["Field", "Type"], ["id", "UUID"]]) == (
+        "| Field | Type |\n"
+        "| --- | --- |\n"
+        "| id | UUID |"
+    )
+
+
+@pytest.mark.task6
+def test_table_to_markdown_escapes_pipes_inside_cells():
+    from src.ingestion import _table_to_markdown
+
+    md = _table_to_markdown([["Expr"], ["a|b"]])
+    assert md.splitlines()[-1] == "| a\\|b |"
+
+
+@pytest.mark.task6
+def test_inside_uses_the_word_centre():
+    from src.ingestion import _inside
+
+    bbox = (100.0, 100.0, 200.0, 200.0)
+    word = {"text": "x", "size": 10.0, "fontname": "H", "x0": 150.0, "x1": 160.0}
+    assert _inside({**word, "top": 150.0, "bottom": 160.0}, bbox)
+    # Bottom edge pokes 2pt into the table, but the centre is outside it.
+    assert not _inside({**word, "top": 92.0, "bottom": 102.0}, bbox)
+
+
+@pytest.mark.task6
+def test_interleave_places_table_between_text_above_and_below():
+    from src.ingestion import _interleave
+
+    def w(text, top):
+        return {"text": text, "size": 10.0, "fontname": "Helvetica", "top": top, "bottom": top + 10}
+
+    table = {"rows": [["H"], ["v"]], "page": 1, "bbox": (0.0, 50.0, 100.0, 80.0)}
+    blocks = _interleave([w("before", 10.0), w("after", 90.0)], [table], 10.0, 1)
+    assert [(b["type"], b["text"]) for b in blocks] == [
+        ("body", "before"),
+        ("table", "| H |\n| --- |\n| v |"),
+        ("body", "after"),
+    ]
+
+
+@pytest.mark.task6
+def test_demo_has_five_table_blocks_with_rows(blocks):
+    tables = [b for b in blocks if b["type"] == "table"]
+    assert len(tables) == 5
+    assert all(b["rows"] and b["text"].startswith("| ") for b in tables)
+
+
+@pytest.mark.task6
+def test_table_header_words_no_longer_leak_in_as_headings(blocks):
+    """Before Task 6, bold 'Field Type Description' header cells became headings."""
+    text_blocks = [b["text"] for b in blocks if b["type"] != "table"]
+    assert not any("Field Type Description" in t for t in text_blocks)
+    assert not any("Unique identifier" in t for t in text_blocks)
+
+
+@pytest.mark.task6
+def test_each_data_table_directly_follows_its_section_heading(blocks):
+    texts = [b["text"] for b in blocks]
+    for heading in ("5.1 User", "5.2 NotificationPreference", "5.3 Template"):
+        nxt = blocks[texts.index(heading) + 1]
+        assert nxt["type"] == "table", f"block after {heading!r} is {nxt['type']}"
+        assert nxt["rows"][0] == ["Field", "Type", "Description"]
+
+
+@pytest.mark.task6
+def test_role_table_sits_between_its_heading_and_section_4(blocks):
+    texts = [b["text"] for b in blocks]
+    role_table = next(i for i, b in enumerate(blocks) if b["type"] == "table")
+    assert texts.index("3.1 Role Permissions") < role_table < texts.index("4. Functional Requirements")
+
+
+@pytest.mark.task6
+def test_table_only_document_skips_the_baseline():
+    """No body words at all must not crash _body_baseline."""
+    import src.ingestion as ingestion
+    from src.ingestion import extract_structured
+
+    class FakeTable:
+        bbox = (0.0, 0.0, 100.0, 100.0)
+
+        def extract(self):
+            return [["A"], ["1"]]
+
+    class FakePage:
+        page_number = 1
+        height = 792.0
+
+        def extract_words(self, **kwargs):
+            return []
+
+        def find_tables(self):
+            return [FakeTable()]
+
+    class FakePDF:
+        pages = [FakePage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    original = ingestion.pdfplumber.open
+    ingestion.pdfplumber.open = lambda _: FakePDF()
+    try:
+        result = extract_structured("fake.pdf")
+    finally:
+        ingestion.pdfplumber.open = original
+
+    assert [b["type"] for b in result] == ["table"]
+
+
+# ---------------------------------------------------------------------------
+# Task 7: clean PDF extraction artifacts
+# ---------------------------------------------------------------------------
+
+
+def _pw(text, top, size=10.0, fontname="Helvetica"):
+    """Positioned word, shaped like pdfplumber output."""
+    return {"text": text, "size": size, "fontname": fontname, "top": top, "bottom": top + size}
+
+
+@pytest.mark.task7
+def test_strip_cid_removes_placeholders_and_tidies_spaces():
+    from src.ingestion import _strip_cid
+
+    assert _strip_cid("(cid:127)") == ""
+    assert _strip_cid("a(cid:3)b") == "a b"
+    assert _strip_cid("(cid:127) Provide  a single API") == "Provide a single API"
+
+
+@pytest.mark.task7
+def test_strip_cid_words_drops_glyph_only_words_and_keeps_the_rest():
+    from src.ingestion import _strip_cid_words
+
+    words = [_pw("(cid:127)", 10, size=12.0), _pw("Provide", 10), _pw("x(cid:9)", 10)]
+    assert [w["text"] for w in _strip_cid_words(words)] == ["Provide", "x"]
+
+
+@pytest.mark.task7
+def test_strip_cid_words_keeps_position_and_font_attributes():
+    from src.ingestion import _strip_cid_words
+
+    (w,) = _strip_cid_words([_pw("x(cid:9)", 42.0, size=14.0, fontname="Helvetica-Bold")])
+    assert (w["top"], w["size"], w["fontname"]) == (42.0, 14.0, "Helvetica-Bold")
+
+
+def _pages(*page_word_lists, height=792.0):
+    return [{"page": i + 1, "height": height, "words": ws} for i, ws in enumerate(page_word_lists)]
+
+
+@pytest.mark.task7
+def test_repeated_header_and_numbered_footer_are_removed():
+    from src.ingestion import _remove_repeated_margins
+
+    pages = _pages(*[
+        [_pw("NotifyHub", 20), _pw("PRD", 20), _pw("content", 300),
+         _pw("Page", 760), _pw(str(n), 760)]
+        for n in (1, 2, 3)
+    ])
+    _remove_repeated_margins(pages)
+    assert all([w["text"] for w in p["words"]] == ["content"] for p in pages)
+
+
+@pytest.mark.task7
+def test_margin_line_on_only_one_page_is_kept():
+    """A heading near the top of a single page must not be mistaken for a header."""
+    from src.ingestion import _remove_repeated_margins
+
+    pages = _pages([_pw("Intro", 20)], [_pw("body", 300)], [_pw("body", 300)])
+    _remove_repeated_margins(pages)
+    assert [w["text"] for w in pages[0]["words"]] == ["Intro"]
+
+
+@pytest.mark.task7
+def test_repeated_text_outside_the_margins_is_kept():
+    """Repetition alone isn't enough: it must also sit in a margin zone."""
+    from src.ingestion import _remove_repeated_margins
+
+    pages = _pages(*[[_pw("Field", 300)] for _ in range(3)])
+    _remove_repeated_margins(pages)
+    assert all(len(p["words"]) == 1 for p in pages)
+
+
+@pytest.mark.task7
+def test_single_page_document_never_loses_margin_text():
+    from src.ingestion import _remove_repeated_margins
+
+    pages = _pages([_pw("Title", 20), _pw("Page", 760), _pw("1", 760)])
+    _remove_repeated_margins(pages)
+    assert len(pages[0]["words"]) == 3
+
+
+@pytest.mark.task7
+def test_line_break_hyphenation_is_rejoined():
+    from src.ingestion import _join_hyphenated
+
+    words = [_pw("the", 100), _pw("notifi-", 100), _pw("cation", 114), _pw("is", 114)]
+    assert [w["text"] for w in _join_hyphenated(words)] == ["the", "notification", "is"]
+
+
+@pytest.mark.task7
+def test_hyphen_mid_line_is_not_joined():
+    """'opt-' followed by a word on the SAME line isn't a line-break split."""
+    from src.ingestion import _join_hyphenated
+
+    words = [_pw("opt-", 100), _pw("in", 100)]
+    assert [w["text"] for w in _join_hyphenated(words)] == ["opt-", "in"]
+
+
+@pytest.mark.task7
+def test_hyphen_before_capitalised_word_or_lone_dash_is_not_joined():
+    from src.ingestion import _join_hyphenated
+
+    capital = [_pw("API-", 100), _pw("Gateway", 114)]
+    dash = [_pw("-", 100), _pw("next", 114)]
+    assert [w["text"] for w in _join_hyphenated(capital)] == ["API-", "Gateway"]
+    assert [w["text"] for w in _join_hyphenated(dash)] == ["-", "next"]
+
+
+@pytest.mark.task7
+def test_no_cid_placeholders_survive_in_demo_blocks(blocks):
+    assert not any("(cid:" in b["text"] for b in blocks)
+
+
+@pytest.mark.task7
+def test_goals_bullets_form_one_body_block_under_their_heading(blocks):
+    texts = [b["text"] for b in blocks]
+    goals = blocks[texts.index("2. Goals") + 1]
+    assert goals["type"] == "body"
+    assert goals["text"].startswith("Provide a single API")
+    assert goals["text"].endswith("Support templated messages with variable substitution.")
+    assert blocks[texts.index("2. Goals") + 2]["text"] == "3. User Roles"
+
+
+@pytest.mark.task7
+def test_demo_headings_are_all_real_section_headings(blocks):
+    headings = [b["text"] for b in blocks if b["type"] == "heading"]
+    assert len(headings) == 18, headings

@@ -27,4 +27,7 @@ markers = [
     "task4b: single-word heading classification",
     "task4c: grouping words into blocks",
     "task4: extract_structured integration",
+    "task5: table extraction",
+    "task6: combined ordered block structure",
+    "task7: cleaning extraction artifacts",
 ]
