@@ -41,4 +41,6 @@ markers = [
     "e3task2: embed chunks and store vectors with metadata",
     "e3task3: embed a single query",
     "e3task4: embedding sanity checks",
+    "e4task1: cosine similarity",
+    "e4task2: top-k retrieval",
 ]

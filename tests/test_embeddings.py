@@ -178,11 +178,14 @@ def test_adding_an_id_already_in_the_store_is_rejected():
 
 
 @pytest.mark.e3task2
-def test_search_is_a_stub_until_epic_4():
+def test_search_is_implemented_since_epic_4():
+    """Was a NotImplementedError stub in Epic 3; detailed tests in test_retrieval.py."""
     from src.vector_store import NumpyVectorStore
 
-    with pytest.raises(NotImplementedError):
-        NumpyVectorStore().search(_unit_vectors(1)[0])
+    s = NumpyVectorStore()
+    v = _unit_vectors(2)
+    s.add([_chunk(0), _chunk(1)], v)
+    assert s.search(v[1], k=1)[0]["chunk"]["chunk_id"] == _chunk(1)["chunk_id"]
 
 
 @pytest.mark.e3task2

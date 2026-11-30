@@ -20,6 +20,7 @@ import numpy as np
 
 from src.chunking import Chunk
 from src.embeddings import EMBEDDING_DIM
+from src.similarity import cosine_similarity
 
 
 class SearchResult(TypedDict):
@@ -59,8 +60,28 @@ class NumpyVectorStore:
         self.vectors = np.vstack([self.vectors, vectors])
 
     def search(self, query_vector: np.ndarray, k: int = 5) -> list[SearchResult]:
-        """Top-k most similar chunks to the query vector. Implemented in Epic 4."""
-        raise NotImplementedError("cosine similarity + top-k retrieval: Epic 4, Tasks 1-2")
+        """The k chunks most similar to the query, best first.
+
+        Brute-force (exact) search: score the query against EVERY stored
+        vector, then keep the k highest. One matrix multiply - instant for
+        thousands of chunks, fine up to ~100k. Vector databases (Chroma etc.)
+        use approximate indexes to skip most vectors at millions-scale.
+
+        Ties are broken by document order (stable sort), so results are
+        deterministic. A full sort is O(n log n); np.argpartition would find
+        the top k in O(n), but at this scale clarity wins.
+        """
+        if not isinstance(k, int) or k < 1:
+            raise ValueError(f"k must be a positive integer, got {k!r}")
+        query_vector = np.asarray(query_vector, dtype=np.float32)
+        if query_vector.shape != (self.dim,):
+            raise ValueError(f"query must have shape ({self.dim},), got {query_vector.shape}")
+        if len(self) == 0:
+            return []
+
+        scores = cosine_similarity(query_vector, self.vectors)  # (n,)
+        best = np.argsort(-scores, kind="stable")[:k]           # row indices, best first
+        return [SearchResult(chunk=self.chunks[i], score=float(scores[i])) for i in best]
 
     # -- persistence --------------------------------------------------------
 
