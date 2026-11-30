@@ -113,6 +113,12 @@ class ChromaVectorStore:
         hits.sort(key=lambda h: (-round(h[0], 6), h[1]))
         return [SearchResult(chunk=chunk, score=float(score)) for score, _, chunk in hits]
 
+    def all_chunks(self) -> list[Chunk]:
+        """Every stored chunk in document order (Chroma's get() order isn't guaranteed)."""
+        res = self.collection.get(include=["documents", "metadatas"])
+        records = sorted(zip(res["ids"], res["documents"], res["metadatas"]), key=lambda r: r[2]["position"])
+        return [chunk_from_record(cid, doc, meta) for cid, doc, meta in records]
+
     @property
     def metadata(self) -> dict:
         """Collection-level metadata (we keep the index fingerprint here)."""

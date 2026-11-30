@@ -91,5 +91,17 @@ class Schema(_Strict):
 
 
 def llm_json_schema() -> dict:
-    """The JSON Schema we pass to Ollama's `format=` for constrained generation."""
-    return Schema.model_json_schema()
+    """The JSON Schema we pass to Ollama's `format=` for constrained generation.
+
+    Every key is made REQUIRED here, although the models give some defaults.
+    Found the hard way: with nullable/primary_key/assumptions optional, the
+    constrained model simply left them out (zero occurrences in the output),
+    validation filled in False/[] - no primary keys, nothing nullable, no
+    assumptions, and no error anywhere. Required keys force an explicit
+    decision for each one. The models stay lenient for hand-written JSON.
+    """
+    schema = Schema.model_json_schema()
+    for obj in [schema, *schema.get("$defs", {}).values()]:
+        if "properties" in obj:
+            obj["required"] = list(obj["properties"])
+    return schema

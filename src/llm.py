@@ -66,21 +66,28 @@ def chat(
     num_ctx: int = DEFAULT_NUM_CTX,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     host: str = DEFAULT_HOST,
+    format: dict | str | None = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
 ) -> LLMResponse:
     """Send chat messages to the model and return its reply.
 
     temperature=0 makes the model always pick its most likely next token:
     no creative variation, so the same question gets the same answer. That's
     what we want for answering from a document - and it makes tests possible.
+
+    format: a JSON Schema dict constrains the reply to JSON of that shape
+    (Ollama "structured outputs"); "json" asks for any valid JSON.
+    timeout: seconds; long structured outputs need far more than a Q&A reply.
     """
     if not messages:
         raise ValueError("messages is empty")
 
     start = time.perf_counter()
     try:
-        response = get_client(host).chat(
+        response = get_client(host, timeout).chat(
             model=model,
             messages=messages,
+            format=format,
             options={
                 "temperature": temperature,
                 "seed": 42,           # belt and braces for reproducibility

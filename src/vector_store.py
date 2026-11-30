@@ -38,6 +38,7 @@ class VectorStore(Protocol):
     def __len__(self) -> int: ...
     def add(self, chunks: list[Chunk], vectors: np.ndarray) -> None: ...
     def search(self, query_vector: np.ndarray, k: int = 5) -> list[SearchResult]: ...
+    def all_chunks(self) -> list[Chunk]: ...  # every chunk, in document order
 
 
 def check_add(chunks: list[Chunk], vectors: np.ndarray, dim: int, existing_ids: set[str]) -> np.ndarray:
@@ -107,6 +108,10 @@ class NumpyVectorStore:
         scores = cosine_similarity(query_vector, self.vectors)  # (n,)
         best = np.argsort(-scores, kind="stable")[:k]           # row indices, best first
         return [SearchResult(chunk=self.chunks[i], score=float(scores[i])) for i in best]
+
+    def all_chunks(self) -> list[Chunk]:
+        """Every stored chunk in document (insertion) order."""
+        return list(self.chunks)
 
     # -- persistence --------------------------------------------------------
 
