@@ -1,0 +1,248 @@
+{
+  "tables": [
+    {
+      "name": "User",
+      "source_section": "5.1 User",
+      "fields": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": true,
+          "description": "Unique identifier for the user"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Full name of the user"
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Email address, used for email channel"
+        },
+        {
+          "name": "phone_number",
+          "type": "string",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Phone number, used for SMS channel"
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "When the user record was created"
+        }
+      ],
+      "relationships": []
+    },
+    {
+      "name": "NotificationPreference",
+      "source_section": "5.2 NotificationPreference",
+      "fields": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": true,
+          "description": "Unique identifier"
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Reference to User"
+        },
+        {
+          "name": "channel",
+          "type": "enum",
+          "enum_values": [
+            "email",
+            "sms",
+            "push"
+          ],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Channel this preference applies to"
+        },
+        {
+          "name": "opted_in",
+          "type": "boolean",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Whether the user has opted in to this channel"
+        }
+      ],
+      "relationships": [
+        {
+          "field": "user_id",
+          "references_table": "User",
+          "references_field": "id"
+        }
+      ]
+    },
+    {
+      "name": "Template",
+      "source_section": "5.3 Template",
+      "fields": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": true,
+          "description": "Unique identifier"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Human-readable template name"
+        },
+        {
+          "name": "channel",
+          "type": "enum",
+          "enum_values": [
+            "email",
+            "sms",
+            "push"
+          ],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Channel this template is for"
+        },
+        {
+          "name": "subject",
+          "type": "string",
+          "enum_values": [],
+          "nullable": true,
+          "primary_key": false,
+          "description": "Email subject line (nullable for sms/push)"
+        },
+        {
+          "name": "body",
+          "type": "text",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Template body with placeholder variables"
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Version number of this template"
+        }
+      ],
+      "relationships": []
+    },
+    {
+      "name": "NotificationLog",
+      "source_section": "5.4 NotificationLog",
+      "fields": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": true,
+          "description": "Unique identifier"
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Reference to User"
+        },
+        {
+          "name": "template_id",
+          "type": "uuid",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Reference to Template"
+        },
+        {
+          "name": "channel",
+          "type": "enum",
+          "enum_values": [
+            "email",
+            "sms",
+            "push"
+          ],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Channel used for this attempt"
+        },
+        {
+          "name": "status",
+          "type": "enum",
+          "enum_values": [
+            "queued",
+            "sent",
+            "delivered",
+            "failed",
+            "skipped"
+          ],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Current delivery status"
+        },
+        {
+          "name": "attempt_count",
+          "type": "integer",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "Number of delivery attempts made"
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp",
+          "enum_values": [],
+          "nullable": false,
+          "primary_key": false,
+          "description": "When the notification was queued"
+        }
+      ],
+      "relationships": [
+        {
+          "field": "user_id",
+          "references_table": "User",
+          "references_field": "id"
+        },
+        {
+          "field": "template_id",
+          "references_table": "Template",
+          "references_field": "id"
+        }
+      ]
+    }
+  ],
+  "assumptions": [
+    "Fields are NOT NULL unless the PRD marks them nullable (only Template.subject is).",
+    "Fields described as 'Unique identifier' are primary keys.",
+    "Fields described as 'Reference to X' are foreign keys to X.id."
+  ]
+}

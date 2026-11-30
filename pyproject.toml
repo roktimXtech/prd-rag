@@ -11,6 +11,7 @@ dependencies = [
     "chromadb>=1.5.9",
     "ollama>=0.6.3",
     "pdfplumber>=0.11.10",
+    "pydantic>=2",
     "sentence-transformers>=6.3.0",
 ]
 
@@ -51,5 +52,6 @@ markers = [
     "e5task2: LLM call wrapper (Ollama)",
     "e5task3: end-to-end question -> answer",
     "e5task4: guardrails",
+    "e6task1: target schema design",
     "ollama: needs a running Ollama server with the default model (skipped otherwise)",
 ]

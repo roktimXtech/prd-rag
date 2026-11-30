@@ -2205,6 +2205,7 @@ dependencies = [
     { name = "chromadb" },
     { name = "ollama" },
     { name = "pdfplumber" },
+    { name = "pydantic" },
     { name = "sentence-transformers" },
 ]
 
@@ -2218,6 +2219,7 @@ requires-dist = [
     { name = "chromadb", specifier = ">=1.5.9" },
     { name = "ollama", specifier = ">=0.6.3" },
     { name = "pdfplumber", specifier = ">=0.11.10" },
+    { name = "pydantic", specifier = ">=2" },
     { name = "sentence-transformers", specifier = ">=6.3.0" },
 ]
 
