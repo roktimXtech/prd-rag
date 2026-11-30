@@ -235,3 +235,64 @@ def test_retrieve_rejects_empty_question(demo_index):
 
     with pytest.raises(ValueError, match="empty"):
         retrieve(demo_index, "   ")
+
+
+# -- main.py --ask --------------------------------------------------------------
+
+
+def _ranks(out):
+    """Rank numbers at the start of result lines ("  2. 0.427  ...")."""
+    import re
+
+    return [int(n) for n in re.findall(r"^  (\d+)\. -?\d\.\d{3}  ", out, re.M)]
+
+
+@pytest.fixture
+def run_main(tmp_path, monkeypatch, capsys):
+    """Run main.main() with argv, indexing into a temp dir; returns (stdout, stderr)."""
+    import main
+    from src.indexing import build_index
+
+    monkeypatch.setattr(main, "build_index", lambda pdf, **kw: build_index(pdf, cache_dir=tmp_path, **kw))
+
+    def run(*argv):
+        monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, *argv])
+        main.main()
+        out = capsys.readouterr()
+        return out.out, out.err
+
+    return run
+
+
+@pytest.mark.e4task2
+def test_main_ask_prints_ranked_results(run_main):
+    out, _ = run_main("--ask", "Who can manage templates?")
+    assert out.startswith("Q: Who can manage templates?")
+    assert _ranks(out) == [1, 2, 3, 4]
+    assert "3. User Roles > 3.1 Role Permissions  [p1, demo_prd:0004:" in out
+
+
+@pytest.mark.e4task2
+def test_main_ask_is_repeatable_and_respects_k(run_main):
+    out, _ = run_main("--ask", "Q one about templates", "--ask", "Q two about users", "--k", "2")
+    assert out.count("Q: ") == 2
+    assert _ranks(out) == [1, 2, 1, 2]
+
+
+@pytest.mark.e4task2
+def test_main_ask_full_prints_whole_table(run_main):
+    out, _ = run_main("--ask", "Which fields does a template have?", "--k", "1", "--full")
+    assert "| version | Integer | Version number of this template |" in out
+
+
+@pytest.mark.e4task2
+@pytest.mark.parametrize("argv,msg", [
+    (("--ask", "q", "--k", "0"), "--k must be at least 1"),
+    (("--ask", "   "), "non-empty question"),
+    (("--ask", "q", "--chunk-size", "100", "--overlap", "200"), "overlap must be in"),
+])
+def test_main_ask_bad_input_is_a_usage_error(run_main, capsys, argv, msg):
+    with pytest.raises(SystemExit) as exc:
+        run_main(*argv)
+    assert exc.value.code == 2
+    assert msg in capsys.readouterr().err
