@@ -46,4 +46,5 @@ markers = [
     "e4task2: top-k retrieval",
     "e4task3: retrieval evaluation set",
     "e4task4: ChromaDB vector store",
+    "e5task1: prompt template",
 ]
