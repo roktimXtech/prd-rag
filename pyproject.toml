@@ -39,4 +39,6 @@ markers = [
     "e2task4: table chunking (whole vs split by row)",
     "e3task1: embedding function with a local model",
     "e3task2: embed chunks and store vectors with metadata",
+    "e3task3: embed a single query",
+    "e3task4: embedding sanity checks",
 ]

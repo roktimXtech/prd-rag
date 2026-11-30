@@ -333,3 +333,134 @@ def test_real_index_round_trip_with_the_real_model(tmp_path):
     from src.chunking import embedding_text
 
     assert np.allclose(embed_texts([embedding_text(store.chunks[5])])[0], store.vectors[5], atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Epic 3, Task 3: embed a single query with the same function
+# ---------------------------------------------------------------------------
+
+QUERY = "What happens when a notification fails to send?"
+
+
+@pytest.mark.e3task3
+def test_embed_query_returns_one_unit_vector():
+    from src.embeddings import EMBEDDING_DIM, embed_query
+
+    q = embed_query(QUERY)
+    assert q.shape == (EMBEDDING_DIM,) and q.dtype == np.float32
+    assert abs(np.linalg.norm(q) - 1.0) < 1e-5
+
+
+@pytest.mark.e3task3
+def test_embed_query_matches_embed_texts_exactly():
+    """Same path as chunks: no prefix, no different normalisation."""
+    from src.embeddings import embed_query, embed_texts
+
+    assert np.array_equal(embed_query(QUERY), embed_texts([QUERY])[0])
+
+
+@pytest.mark.e3task3
+def test_query_surrounding_whitespace_is_ignored():
+    from src.embeddings import embed_query
+
+    assert np.array_equal(embed_query(f"  {QUERY}\n"), embed_query(QUERY))
+
+
+@pytest.mark.e3task3
+@pytest.mark.parametrize("bad", ["", "   ", "\n\t"])
+def test_empty_query_is_rejected(bad):
+    from src.embeddings import embed_query
+
+    with pytest.raises(ValueError, match="empty"):
+        embed_query(bad)
+
+
+@pytest.mark.e3task3
+def test_query_vector_fits_the_stored_index(tmp_path):
+    from src.embeddings import embed_query
+    from src.indexing import build_index
+
+    store = build_index(DEMO_PDF, cache_dir=tmp_path)
+    scores = store.vectors @ embed_query(QUERY)  # (16, 384) @ (384,) -> 16 scores
+    assert scores.shape == (len(store),)
+    assert np.all((scores >= -1.0001) & (scores <= 1.0001))  # cosine range
+
+
+# ---------------------------------------------------------------------------
+# Epic 3, Task 4: sanity checks
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def demo_index(tmp_path_factory):
+    from src.indexing import build_index
+
+    return build_index(DEMO_PDF, cache_dir=tmp_path_factory.mktemp("index"))
+
+
+@pytest.mark.e3task4
+def test_identical_text_gives_identical_vector():
+    from src.embeddings import embed_texts
+
+    a, b = embed_texts([QUERY]), embed_texts([QUERY])
+    assert np.array_equal(a, b)  # deterministic: bit-for-bit
+
+
+@pytest.mark.e3task4
+def test_batching_does_not_change_vectors_meaningfully():
+    """Padding in a batch shifts float rounding (~1e-7) but not the meaning."""
+    from src.embeddings import embed_texts
+
+    alone = embed_texts([QUERY])[0]
+    batched = embed_texts([QUERY, "a much longer sentence " * 10])[0]
+    assert np.allclose(alone, batched, atol=1e-5)
+
+
+@pytest.mark.e3task4
+def test_different_texts_give_different_vectors():
+    from src.embeddings import embed_texts
+
+    a, b = embed_texts(["retry failed notifications", "create a template"])
+    assert not np.allclose(a, b, atol=1e-3)
+
+
+@pytest.mark.e3task4
+def test_vector_has_spread_not_a_degenerate_constant():
+    """Catches a broken model/pipeline returning zeros or one repeated value."""
+    from src.embeddings import embed_query
+
+    q = embed_query(QUERY)
+    assert np.count_nonzero(q) > 300 and q.std() > 0.01
+
+
+@pytest.mark.e3task4
+def test_paraphrase_scores_higher_than_unrelated():
+    from src.embeddings import embed_query
+
+    q = embed_query("How many times is a failed notification retried?")
+    para = embed_query("What is the retry limit for notifications that fail?")
+    unrelated = embed_query("Which roles can manage templates?")
+    assert q @ para > q @ unrelated
+
+
+@pytest.mark.e3task4
+def test_every_chunk_retrieves_itself(demo_index):
+    """Self-retrieval: embedding a chunk's own text as a query must score
+    highest against that chunk's row. Proves the query path matches the
+    indexing path AND that row i really is chunk i in the stored index."""
+    from src.chunking import embedding_text
+    from src.embeddings import embed_query
+
+    for i, chunk in enumerate(demo_index.chunks):
+        scores = demo_index.vectors @ embed_query(embedding_text(chunk))
+        assert scores.argmax() == i, f"{chunk['chunk_id']} best match was row {scores.argmax()}"
+        assert scores[i] > 0.999
+
+
+@pytest.mark.e3task4
+def test_demo_failure_question_finds_delivery_tracking(demo_index):
+    """A preview of Epic 4: the right section ranks first on a real question."""
+    from src.embeddings import embed_query
+
+    scores = demo_index.vectors @ embed_query(QUERY)
+    assert demo_index.chunks[scores.argmax()]["heading_path"][-1] == "4.4 Delivery Tracking"

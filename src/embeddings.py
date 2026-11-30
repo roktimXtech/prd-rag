@@ -76,3 +76,19 @@ def embed_texts(texts: list[str], batch_size: int = 32) -> np.ndarray:
         show_progress_bar=False,
     )
     return vectors.astype(np.float32, copy=False)
+
+
+def embed_query(text: str) -> np.ndarray:
+    """Embed one user question -> float32 vector of shape (384,).
+
+    Deliberately just embed_texts([text])[0]: a query must go through exactly
+    the same model and normalisation as the chunks, or similarity scores mean
+    nothing (vectors from different models/settings live in different spaces).
+
+    Unlike chunks, the query gets NO heading header: the header is context we
+    know about a chunk; a question has none, and inventing one would bias it.
+    The match still works because the header lives in the *chunk* vectors.
+    """
+    if not text or not text.strip():
+        raise ValueError("query is empty")
+    return embed_texts([text.strip()])[0]
