@@ -7,6 +7,7 @@
     uv run python main.py --chunks --strategy fixed --chunk-size 400
     uv run python main.py --ask "Who can manage templates?"
     uv run python main.py --ask "Q1" --ask "Q2" --k 6 --full
+    uv run python main.py --ask "Who can manage templates?" --store chroma
 """
 
 import argparse
@@ -20,12 +21,13 @@ from src.chunking import (
     fixed_size_chunks,
     heading_aware_chunks,
 )
-from src.indexing import build_index
+from src.indexing import build_chroma_index, build_index
 from src.logger import setup_logging
 from src.retrieval import DEFAULT_K, retrieve
 from src.vector_store import SearchResult
 
 CHUNKERS = {"section": heading_aware_chunks, "fixed": fixed_size_chunks}
+STORES = {"numpy": build_index, "chroma": build_chroma_index}
 
 DEFAULT_PDF = "data/raw/demo_prd.pdf"
 PREVIEW_CHARS = 90
@@ -44,6 +46,8 @@ def main() -> None:
                         help="retrieve the top-k chunks for a question (repeatable)")
     parser.add_argument("--k", type=int, default=DEFAULT_K,
                         help=f"chunks to retrieve per question (default: {DEFAULT_K})")
+    parser.add_argument("--store", choices=STORES, default="numpy",
+                        help="vector store for --ask: numpy (exact, default) or chroma (vector DB)")
     args = parser.parse_args()
 
     setup_logging()
@@ -55,8 +59,8 @@ def main() -> None:
         if any(not q.strip() for q in args.ask):
             parser.error("--ask needs a non-empty question")
         try:
-            store = build_index(args.pdf, chunker=chunker,
-                                chunk_size=args.chunk_size, overlap=args.overlap)
+            store = STORES[args.store](args.pdf, chunker=chunker,
+                                       chunk_size=args.chunk_size, overlap=args.overlap)
         except ValueError as e:  # bad --chunk-size / --overlap
             parser.error(str(e))
         for question in args.ask:

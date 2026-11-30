@@ -7,6 +7,7 @@ the vectors changes.
 
 import hashlib
 import logging
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -76,3 +77,60 @@ def index_fingerprint(texts: list[str], chunks: list[Chunk]) -> str:
         h.update(b"\x00" + text.encode("utf-8"))
         h.update(b"\x01" + repr(sorted(chunk.items())).encode("utf-8"))
     return h.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# ChromaDB index (Epic 4 stretch): same chunks and vectors, in a vector DB
+# ---------------------------------------------------------------------------
+
+
+def build_chroma_index(
+    pdf_path: str | Path,
+    cache_dir: str | Path = DEFAULT_CACHE_DIR,
+    chroma_dir: str | Path | None = None,
+    chunker: Chunker = heading_aware_chunks,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    overlap: int = DEFAULT_OVERLAP,
+):
+    """Return a ChromaVectorStore for the PDF, rebuilt only when stale.
+
+    The vectors come from build_index() (cached numpy embeddings), so:
+      - nothing is embedded twice, and
+      - both stores hold IDENTICAL vectors, so any difference in retrieval is
+        down to the store itself - exactly what the evaluation set checks.
+    Freshness uses the same fingerprint as the numpy index, kept in the
+    collection's own metadata.
+    """
+    from src.chroma_store import ChromaVectorStore, open_client  # chromadb is heavy: import on use
+
+    source = build_index(pdf_path, cache_dir, chunker, chunk_size, overlap)
+    fingerprint = index_fingerprint([embedding_text(c) for c in source.chunks], source.chunks)
+    name = collection_name(Path(pdf_path).stem)
+    client = open_client(chroma_dir or Path(cache_dir) / "chroma")
+
+    if name in [c.name for c in client.list_collections()]:
+        existing = ChromaVectorStore(client.get_collection(name))
+        if existing.metadata.get("fingerprint") == fingerprint and len(existing) == len(source):
+            logger.info("Chroma collection %r up to date (%d chunks)", name, len(existing))
+            return existing
+        logger.info("Chroma collection %r stale; rebuilding", name)
+        client.delete_collection(name)
+
+    store = ChromaVectorStore.create(client, name, metadata={
+        "source": str(pdf_path),
+        "model": MODEL_NAME,
+        "fingerprint": fingerprint,
+    })
+    store.add(source.chunks, source.vectors)
+    logger.info("Built Chroma collection %r with %d chunks", name, len(store))
+    return store
+
+
+def collection_name(stem: str) -> str:
+    """A valid Chroma collection name from a file stem.
+
+    Chroma allows 3-512 chars of [a-zA-Z0-9._-], starting and ending with a
+    letter or digit. "demo_prd" passes unchanged; "My PRD (v2)!" -> "My_PRD_v2".
+    """
+    name = re.sub(r"[^a-zA-Z0-9._-]+", "_", stem).strip("._-")[:512]
+    return name.ljust(3, "0") if name else "doc"

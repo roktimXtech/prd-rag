@@ -8,13 +8,13 @@ feels OK" into numbers we can compare before and after a change:
   MRR    mean reciprocal rank: 1/rank of the first correct chunk, averaged
          (1.0 = always first, 0.5 = typically second, 0 = never found)
 
-Run the report:  uv run python -m src.evaluation
+Run the report:  uv run python -m src.evaluation [numpy|chroma]
 """
 
 from dataclasses import dataclass
 
 from src.retrieval import DEFAULT_K, retrieve
-from src.vector_store import NumpyVectorStore
+from src.vector_store import VectorStore
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,7 @@ class CaseResult:
         return self.rank is not None and self.rank <= self.case.max_rank
 
 
-def evaluate(store: NumpyVectorStore, cases: list[EvalCase], k: int = DEFAULT_K) -> list[CaseResult]:
+def evaluate(store: VectorStore, cases: list[EvalCase], k: int = DEFAULT_K) -> list[CaseResult]:
     results = []
     for case in cases:
         hits = retrieve(store, case.question, k)
@@ -96,6 +96,11 @@ def report(results: list[CaseResult], k: int = DEFAULT_K) -> str:
 
 
 if __name__ == "__main__":
-    from src.indexing import build_index
+    import sys
 
-    print(report(evaluate(build_index("data/raw/demo_prd.pdf"), DEMO_CASES)))
+    from src.indexing import build_chroma_index, build_index
+
+    backend = sys.argv[1] if len(sys.argv) > 1 else "numpy"
+    build = {"numpy": build_index, "chroma": build_chroma_index}[backend]
+    print(f"store: {backend}")
+    print(report(evaluate(build("data/raw/demo_prd.pdf"), DEMO_CASES)))

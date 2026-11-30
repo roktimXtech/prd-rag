@@ -5,11 +5,13 @@ the LLM answers from the PRD instead of from its general training.
 """
 
 from src.embeddings import embed_query
-from src.vector_store import NumpyVectorStore, SearchResult
+from src.vector_store import SearchResult, VectorStore
 
-DEFAULT_K = 4  # 4 of the demo's 16 chunks: room for the answer + neighbours
+# Every answer in the Epic 4 eval landed in the top 2; 4 leaves room for
+# questions that need 2-3 sections, and for longer documents.
+DEFAULT_K = 4
 
 
-def retrieve(store: NumpyVectorStore, question: str, k: int = DEFAULT_K) -> list[SearchResult]:
+def retrieve(store: VectorStore, question: str, k: int = DEFAULT_K) -> list[SearchResult]:
     """Embed the question (same model as the chunks) and return the top-k chunks."""
     return store.search(embed_query(question), k)

@@ -7,14 +7,14 @@ On disk it is two files side by side:
     <name>.vectors.npy   float32 matrix, shape (n_chunks, dim)
     <name>.chunks.json   {"meta": {...}, "chunks": [...]} in the same row order
 
-A ChromaDB-backed store (Epic 4 stretch) will expose the same add()/search()
-interface, so code that uses a store won't need to change.
+Any store that satisfies the VectorStore protocol below can be swapped in:
+ChromaVectorStore (src/chroma_store.py) does exactly that.
 """
 
 import json
 import os
 from pathlib import Path
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import numpy as np
 
@@ -26,6 +26,48 @@ from src.similarity import cosine_similarity
 class SearchResult(TypedDict):
     chunk: Chunk
     score: float  # cosine similarity: higher = more similar
+
+
+class VectorStore(Protocol):
+    """What retrieval needs from any store. NumpyVectorStore and
+    ChromaVectorStore both match it, so retrieve(), evaluation and the CLI
+    work with either without knowing which one they got."""
+
+    dim: int
+
+    def __len__(self) -> int: ...
+    def add(self, chunks: list[Chunk], vectors: np.ndarray) -> None: ...
+    def search(self, query_vector: np.ndarray, k: int = 5) -> list[SearchResult]: ...
+
+
+def check_add(chunks: list[Chunk], vectors: np.ndarray, dim: int, existing_ids: set[str]) -> np.ndarray:
+    """Validate an add() before ANY store changes; returns vectors as float32.
+
+    Shared by every store so they all reject the same bad input. A half-applied
+    add would silently misalign chunks and vectors: every later search would
+    return the wrong chunk's text for a vector.
+    """
+    vectors = np.asarray(vectors, dtype=np.float32)
+    if vectors.ndim != 2 or vectors.shape[1] != dim:
+        raise ValueError(f"vectors must have shape (n, {dim}), got {vectors.shape}")
+    if len(chunks) != len(vectors):
+        raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
+    if not np.isfinite(vectors).all():
+        raise ValueError("vectors contain NaN or infinity")
+    new_ids = [c["chunk_id"] for c in chunks]
+    if len(set(new_ids)) != len(new_ids) or existing_ids & set(new_ids):
+        raise ValueError("duplicate chunk_id")
+    return vectors
+
+
+def check_query(query_vector: np.ndarray, k: int, dim: int) -> np.ndarray:
+    """Validate a search(); returns the query as float32."""
+    if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+        raise ValueError(f"k must be a positive integer, got {k!r}")
+    query_vector = np.asarray(query_vector, dtype=np.float32)
+    if query_vector.shape != (dim,):
+        raise ValueError(f"query must have shape ({dim},), got {query_vector.shape}")
+    return query_vector
 
 
 class NumpyVectorStore:
@@ -40,22 +82,9 @@ class NumpyVectorStore:
     def add(self, chunks: list[Chunk], vectors: np.ndarray) -> None:
         """Append chunks and their vectors (row i of `vectors` belongs to chunks[i]).
 
-        Validates everything up front, so a bad call changes nothing: a
-        half-applied add would silently misalign rows and every later search
-        would return the wrong chunk's text for a vector.
+        Validated up front (check_add), so a bad call changes nothing.
         """
-        vectors = np.asarray(vectors, dtype=np.float32)
-        if vectors.ndim != 2 or vectors.shape[1] != self.dim:
-            raise ValueError(f"vectors must have shape (n, {self.dim}), got {vectors.shape}")
-        if len(chunks) != len(vectors):
-            raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
-        if not np.isfinite(vectors).all():
-            raise ValueError("vectors contain NaN or infinity")
-        new_ids = [c["chunk_id"] for c in chunks]
-        existing = {c["chunk_id"] for c in self.chunks}
-        if len(set(new_ids)) != len(new_ids) or existing & set(new_ids):
-            raise ValueError("duplicate chunk_id")
-
+        vectors = check_add(chunks, vectors, self.dim, {c["chunk_id"] for c in self.chunks})
         self.chunks.extend(chunks)
         self.vectors = np.vstack([self.vectors, vectors])
 
@@ -71,11 +100,7 @@ class NumpyVectorStore:
         deterministic. A full sort is O(n log n); np.argpartition would find
         the top k in O(n), but at this scale clarity wins.
         """
-        if not isinstance(k, int) or k < 1:
-            raise ValueError(f"k must be a positive integer, got {k!r}")
-        query_vector = np.asarray(query_vector, dtype=np.float32)
-        if query_vector.shape != (self.dim,):
-            raise ValueError(f"query must have shape ({self.dim},), got {query_vector.shape}")
+        query_vector = check_query(query_vector, k, self.dim)
         if len(self) == 0:
             return []
 
