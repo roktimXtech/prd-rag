@@ -11,6 +11,7 @@ feels OK" into numbers we can compare before and after a change:
 Run the reports:
     uv run python -m src.evaluation [numpy|chroma]     # retrieval (no LLM)
     uv run python -m src.evaluation answers            # answers (needs Ollama)
+    uv run python -m src.evaluation schema             # schema vs expected (needs Ollama)
 """
 
 from dataclasses import dataclass
@@ -223,6 +224,18 @@ if __name__ == "__main__":
     store = {"numpy": build_index, "chroma": build_chroma_index}[backend]("data/raw/demo_prd.pdf")
     if "answers" in args:
         print(answer_report(evaluate_answers(store, DEMO_ANSWER_CASES)))
+    elif "schema" in args:
+        from pathlib import Path
+
+        from src.schema import Schema
+        from src.schema_compare import compare_schemas, comparison_report
+        from src.schema_extraction import extract_schema
+
+        expected = Schema.model_validate_json(Path("tests/fixtures/demo_schema.json").read_text(encoding="utf-8"))
+        x = extract_schema(store)
+        print(f"valid: {x.ok}   attempts: {len(x.attempts)}   errors: {x.report.errors}")
+        if x.schema is not None:
+            print(comparison_report(compare_schemas(expected, x.schema)))
     else:
         print(f"store: {backend}")
         print(report(evaluate(store, DEMO_CASES)))

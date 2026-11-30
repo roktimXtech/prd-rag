@@ -9,13 +9,16 @@
     uv run python main.py --ask "Q1" --ask "Q2" --k 6
     uv run python main.py --ask "..." --retrieval-only --full         # just the retrieved chunks
     uv run python main.py --ask "..." --store chroma --model llama3.2:3b
+    uv run python main.py --schema                                     # extract the database schema
+    uv run python main.py --schema --expected tests/fixtures/demo_schema.json
 """
 
 import argparse
 import sys
 from collections import Counter
+from pathlib import Path
 
-from src.cache import load_or_extract
+from src.cache import DEFAULT_CACHE_DIR, load_or_extract
 from src.chunking import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_OVERLAP,
@@ -28,6 +31,9 @@ from src.llm import DEFAULT_MODEL, LLMError
 from src.logger import setup_logging
 from src.rag import Answer, answer
 from src.retrieval import DEFAULT_K, retrieve
+from src.schema import Schema
+from src.schema_compare import compare_schemas, comparison_report
+from src.schema_extraction import DEFAULT_MAX_REPAIRS, SchemaExtraction, extract_schema
 from src.vector_store import SearchResult
 
 CHUNKERS = {"section": heading_aware_chunks, "fixed": fixed_size_chunks}
@@ -55,11 +61,23 @@ def main() -> None:
     parser.add_argument("--retrieval-only", action="store_true",
                         help="with --ask: show the retrieved chunks instead of asking the LLM")
     parser.add_argument("--model", default=DEFAULT_MODEL,
-                        help=f"Ollama model for answers (default: {DEFAULT_MODEL})")
+                        help=f"Ollama model for answers and schema (default: {DEFAULT_MODEL})")
+    parser.add_argument("--schema", action="store_true",
+                        help="extract a database schema from the PRD's data requirements")
+    parser.add_argument("--section", help="with --schema: exact top-level heading to use (default: auto-detect)")
+    parser.add_argument("--expected", type=Path, help="with --schema: score against this expected schema JSON")
+    parser.add_argument("--out", type=Path, help="with --schema: where to save the JSON "
+                        "(default: data/processed/<pdf>.schema.json)")
+    parser.add_argument("--max-repairs", type=int, default=DEFAULT_MAX_REPAIRS,
+                        help=f"with --schema: repair attempts on invalid output (default: {DEFAULT_MAX_REPAIRS})")
     args = parser.parse_args()
 
     setup_logging()
     chunker = CHUNKERS[args.strategy]
+
+    if args.schema:
+        run_schema(args, parser, chunker)
+        return
 
     if args.ask:
         if args.k < 1:
@@ -130,6 +148,60 @@ def print_results(question: str, results: list[SearchResult], full: bool) -> Non
             flat = " ".join(c["text"].split())
             print(f"       {flat[:PREVIEW_CHARS]}{'…' if len(flat) > PREVIEW_CHARS else ''}")
     print()
+
+
+def run_schema(args: argparse.Namespace, parser: argparse.ArgumentParser, chunker) -> None:
+    """--schema: extract, print, save, optionally score. Exit 1 if the schema is invalid."""
+    if args.max_repairs < 0:
+        parser.error(f"--max-repairs must be >= 0, got {args.max_repairs}")
+    expected = None
+    if args.expected:  # read it first: fail fast, before a ~70 s generation
+        try:
+            expected = Schema.model_validate_json(args.expected.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            parser.error(f"--expected {args.expected}: {e}")
+    try:
+        store = STORES[args.store](args.pdf, chunker=chunker,
+                                   chunk_size=args.chunk_size, overlap=args.overlap)
+        x = extract_schema(store, section=args.section, model=args.model, max_repairs=args.max_repairs)
+    except LLMError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except ValueError as e:  # bad chunk settings, or a --section with no chunks
+        parser.error(str(e))
+
+    print_schema(x)
+    if x.schema is not None:
+        out = args.out or Path(DEFAULT_CACHE_DIR) / f"{Path(args.pdf).stem}.schema.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(x.schema.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(f"saved: {out}")
+    if expected is not None and x.schema is not None:
+        print(f"\nCompared with {args.expected}:")
+        print(comparison_report(compare_schemas(expected, x.schema)))
+    if not x.ok:
+        sys.exit(1)
+
+
+def print_schema(x: SchemaExtraction) -> None:
+    status = ("valid" if not x.repaired else f"valid after {len(x.attempts) - 1} repair(s)") if x.ok \
+        else f"INVALID after {len(x.attempts)} attempt(s)"
+    print(f"Schema from {x.section!r} ({len(x.sources)} chunks): {status}\n")
+    if x.schema is not None:
+        for t in x.schema.tables:
+            print(f"{t.name}  [{t.source_section}]")
+            for f in t.fields:
+                flags = " ".join(flag for flag, on in (("PK", f.primary_key), ("NULL", f.nullable)) if on)
+                values = f" ({', '.join(f.enum_values)})" if f.enum_values else ""
+                print(f"  {f.name:<16} {f.type + values:<44} {flags}".rstrip())
+            for r in t.relationships:
+                print(f"  FK {r.field} -> {r.references_table}.{r.references_field}")
+            print()
+        if x.schema.assumptions:
+            print("assumptions:", *x.schema.assumptions, sep="\n  - ")
+    for label, items in (("errors", x.report.errors), ("warnings", x.report.warnings)):
+        if items:
+            print(f"{label}:", *items, sep="\n  - ")
 
 
 def print_answer(a: Answer, full: bool) -> None:
