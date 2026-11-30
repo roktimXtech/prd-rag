@@ -38,4 +38,5 @@ markers = [
     "e2task3: heading-aware chunking",
     "e2task4: table chunking (whole vs split by row)",
     "e3task1: embedding function with a local model",
+    "e3task2: embed chunks and store vectors with metadata",
 ]

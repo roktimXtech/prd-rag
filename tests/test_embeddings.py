@@ -110,3 +110,226 @@ def test_demo_chunks_embed_without_truncation_warnings(section_chunks, caplog):
     v = embed_texts([embedding_text(c) for c in section_chunks])
     assert v.shape[0] == len(section_chunks) == 16
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+# ---------------------------------------------------------------------------
+# Epic 3, Task 2: embed chunks and store vectors with metadata
+# ---------------------------------------------------------------------------
+
+
+def _chunk(i, text=None):
+    from src.chunking import make_chunk
+
+    return make_chunk("x.pdf", i, text or f"chunk {i}", [1], ["S"])
+
+
+def _unit_vectors(n, dim=384, seed=0):
+    v = np.random.default_rng(seed).normal(size=(n, dim)).astype(np.float32)
+    return v / np.linalg.norm(v, axis=1, keepdims=True)
+
+
+@pytest.mark.e3task2
+def test_new_store_is_empty_with_the_model_dimension():
+    from src.vector_store import NumpyVectorStore
+
+    s = NumpyVectorStore()
+    assert len(s) == 0 and s.vectors.shape == (0, 384)
+
+
+@pytest.mark.e3task2
+def test_add_keeps_chunks_and_rows_aligned_across_calls():
+    from src.vector_store import NumpyVectorStore
+
+    s = NumpyVectorStore()
+    v = _unit_vectors(5)
+    s.add([_chunk(0), _chunk(1)], v[:2])
+    s.add([_chunk(2), _chunk(3), _chunk(4)], v[2:])
+    assert len(s) == 5 and s.vectors.shape == (5, 384)
+    assert [c["chunk_id"] for c in s.chunks] == [_chunk(i)["chunk_id"] for i in range(5)]
+    assert np.array_equal(s.vectors, v)
+
+
+@pytest.mark.e3task2
+@pytest.mark.parametrize("chunks,vectors,msg", [
+    ([_chunk(0)], np.zeros((1, 10), np.float32), "shape"),          # wrong dimension
+    ([_chunk(0)], np.zeros(384, np.float32), "shape"),               # 1-D, not a matrix
+    ([_chunk(0), _chunk(1)], _unit_vectors(1), "chunks but"),        # count mismatch
+    ([_chunk(0)], np.full((1, 384), np.nan, np.float32), "NaN"),     # broken vector
+    ([_chunk(0), _chunk(0)], _unit_vectors(2), "duplicate"),         # same id twice
+])
+def test_invalid_add_raises_and_leaves_store_unchanged(chunks, vectors, msg):
+    from src.vector_store import NumpyVectorStore
+
+    s = NumpyVectorStore()
+    s.add([_chunk(9)], _unit_vectors(1))
+    with pytest.raises(ValueError, match=msg):
+        s.add(chunks, vectors)
+    assert len(s) == 1 and s.vectors.shape == (1, 384)
+
+
+@pytest.mark.e3task2
+def test_adding_an_id_already_in_the_store_is_rejected():
+    from src.vector_store import NumpyVectorStore
+
+    s = NumpyVectorStore()
+    s.add([_chunk(0)], _unit_vectors(1))
+    with pytest.raises(ValueError, match="duplicate"):
+        s.add([_chunk(0)], _unit_vectors(1, seed=1))
+
+
+@pytest.mark.e3task2
+def test_search_is_a_stub_until_epic_4():
+    from src.vector_store import NumpyVectorStore
+
+    with pytest.raises(NotImplementedError):
+        NumpyVectorStore().search(_unit_vectors(1)[0])
+
+
+@pytest.mark.e3task2
+def test_save_load_round_trip_is_exact(tmp_path):
+    from src.vector_store import NumpyVectorStore
+
+    s = NumpyVectorStore()
+    s.add([_chunk(0, "NotifyHub — ünïcode"), _chunk(1)], _unit_vectors(2))
+    s.save(tmp_path, "doc", meta={"model": "m", "fingerprint": "abc"})
+
+    loaded, meta = NumpyVectorStore.load(tmp_path, "doc")
+    assert loaded.chunks == s.chunks
+    assert np.array_equal(loaded.vectors, s.vectors) and loaded.vectors.dtype == np.float32
+    assert meta == {"model": "m", "fingerprint": "abc", "dim": 384, "count": 2}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["doc.chunks.json", "doc.vectors.npy"]
+
+
+@pytest.mark.e3task2
+def test_load_missing_returns_none(tmp_path):
+    from src.vector_store import NumpyVectorStore
+
+    assert NumpyVectorStore.load(tmp_path, "nope") is None
+
+
+@pytest.mark.e3task2
+@pytest.mark.parametrize("damage", ["bad_json", "bad_npy", "row_mismatch", "count_mismatch"])
+def test_load_rejects_damaged_or_misaligned_files(tmp_path, damage):
+    import json
+
+    from src.vector_store import NumpyVectorStore
+
+    s = NumpyVectorStore()
+    s.add([_chunk(0), _chunk(1)], _unit_vectors(2))
+    s.save(tmp_path, "doc")
+    chunks_file, vectors_file = tmp_path / "doc.chunks.json", tmp_path / "doc.vectors.npy"
+
+    if damage == "bad_json":
+        chunks_file.write_text("{oops", encoding="utf-8")
+    elif damage == "bad_npy":
+        vectors_file.write_bytes(b"not numpy")
+    elif damage == "row_mismatch":  # vectors file from a different save
+        np.save(vectors_file, _unit_vectors(3))
+    else:  # meta count disagrees with what's there
+        data = json.loads(chunks_file.read_text(encoding="utf-8"))
+        data["meta"]["count"] = 99
+        chunks_file.write_text(json.dumps(data), encoding="utf-8")
+
+    assert NumpyVectorStore.load(tmp_path, "doc") is None
+
+
+# -- build_index: pipeline + caching (fake embedder: fast, and counts calls) --
+
+
+@pytest.fixture
+def fake_embed(monkeypatch):
+    import src.indexing as indexing
+
+    calls = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        # deterministic per text, unit length, right shape
+        return np.stack([_unit_vectors(1, seed=abs(hash(t)) % 2**32)[0] for t in texts])
+
+    monkeypatch.setattr(indexing, "embed_texts", embed)
+    return calls
+
+
+@pytest.mark.e3task2
+def test_build_index_embeds_every_chunk_with_its_heading_header(fake_embed, tmp_path):
+    from src.chunking import embedding_text
+    from src.indexing import build_index
+
+    store = build_index(DEMO_PDF, cache_dir=tmp_path)
+    assert len(store) == 16 and store.vectors.shape == (16, 384)
+    (texts,) = fake_embed
+    assert texts == [embedding_text(c) for c in store.chunks]
+    assert texts[5].startswith("4. Functional Requirements > 4.1 Notification Sending\n\n")
+
+
+@pytest.mark.e3task2
+def test_build_index_reuses_saved_index(fake_embed, tmp_path):
+    from src.indexing import build_index
+
+    first = build_index(DEMO_PDF, cache_dir=tmp_path)
+    second = build_index(DEMO_PDF, cache_dir=tmp_path)
+    assert len(fake_embed) == 1, "re-embedded although nothing changed"
+    assert second.chunks == first.chunks and np.array_equal(second.vectors, first.vectors)
+
+
+@pytest.mark.e3task2
+def test_changing_chunk_settings_rebuilds_index(fake_embed, tmp_path):
+    from src.chunking import fixed_size_chunks
+    from src.indexing import build_index
+
+    build_index(DEMO_PDF, cache_dir=tmp_path)
+    assert len(build_index(DEMO_PDF, cache_dir=tmp_path, chunker=fixed_size_chunks)) == 9
+    build_index(DEMO_PDF, cache_dir=tmp_path, chunker=fixed_size_chunks, chunk_size=300, overlap=50)
+    assert len(fake_embed) == 3
+
+
+@pytest.mark.e3task2
+def test_changing_the_model_rebuilds_index(fake_embed, tmp_path, monkeypatch):
+    import src.indexing as indexing
+
+    indexing.build_index(DEMO_PDF, cache_dir=tmp_path)
+    monkeypatch.setattr(indexing, "MODEL_NAME", "some/other-model")
+    indexing.build_index(DEMO_PDF, cache_dir=tmp_path)
+    assert len(fake_embed) == 2
+
+
+@pytest.mark.e3task2
+def test_saved_meta_records_how_the_index_was_built(fake_embed, tmp_path):
+    from src.embeddings import MODEL_NAME
+    from src.indexing import build_index
+    from src.vector_store import NumpyVectorStore
+
+    build_index(DEMO_PDF, cache_dir=tmp_path)
+    _, meta = NumpyVectorStore.load(tmp_path, "demo_prd")
+    assert meta["model"] == MODEL_NAME
+    assert meta["chunker"] == "heading_aware_chunks"
+    assert (meta["chunk_size"], meta["overlap"], meta["count"], meta["dim"]) == (600, 100, 16, 384)
+    assert len(meta["fingerprint"]) == 64
+
+
+@pytest.mark.e3task2
+def test_fingerprint_covers_text_and_metadata():
+    from src.indexing import index_fingerprint
+
+    a, b = _chunk(0, "same"), _chunk(0, "same")
+    b["pages"] = [2]  # same embedded text, different citation metadata
+    assert index_fingerprint(["t"], [a]) == index_fingerprint(["t"], [_chunk(0, "same")])
+    assert index_fingerprint(["t"], [a]) != index_fingerprint(["t"], [b])
+    assert index_fingerprint(["t"], [a]) != index_fingerprint(["u"], [a])
+
+
+@pytest.mark.e3task2
+def test_real_index_round_trip_with_the_real_model(tmp_path):
+    """End to end with real embeddings: saved vectors reload identically."""
+    from src.embeddings import embed_texts
+    from src.indexing import build_index
+
+    store = build_index(DEMO_PDF, cache_dir=tmp_path)
+    reloaded = build_index(DEMO_PDF, cache_dir=tmp_path)
+    assert np.array_equal(store.vectors, reloaded.vectors)
+    assert np.allclose(np.linalg.norm(store.vectors, axis=1), 1.0, atol=1e-5)
+    # row i really is chunk i: re-embedding chunk 5 reproduces row 5
+    from src.chunking import embedding_text
+
+    assert np.allclose(embed_texts([embedding_text(store.chunks[5])])[0], store.vectors[5], atol=1e-5)
