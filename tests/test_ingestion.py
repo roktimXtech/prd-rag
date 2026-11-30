@@ -1367,3 +1367,29 @@ def test_main_prints_blocks_and_summary(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "p1   heading  1. Overview" in out
     assert out.rstrip().endswith("33 blocks: 10 body, 18 heading, 5 table")
+
+
+@pytest.mark.task9
+def test_main_chunks_flag_prints_section_chunks(tmp_path, monkeypatch, capsys):
+    import main
+    from src.cache import load_or_extract
+
+    monkeypatch.setattr(main, "load_or_extract", lambda p: load_or_extract(p, tmp_path))
+    monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, "--chunks"])
+    main.main()
+    out = capsys.readouterr().out
+    assert "5. Data Requirements > 5.3 Template" in out
+    assert out.rstrip().endswith("16 chunks, 40-450 chars (avg 255)")
+
+
+@pytest.mark.task9
+def test_main_rejects_bad_overlap_as_usage_error(tmp_path, monkeypatch, capsys):
+    import main
+    from src.cache import load_or_extract
+
+    monkeypatch.setattr(main, "load_or_extract", lambda p: load_or_extract(p, tmp_path))
+    monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, "--chunks", "--chunk-size", "100", "--overlap", "200"])
+    with pytest.raises(SystemExit) as exc:
+        main.main()
+    assert exc.value.code == 2  # argparse usage error, not a traceback
+    assert "overlap must be in" in capsys.readouterr().err

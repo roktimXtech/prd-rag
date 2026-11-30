@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "pdfplumber>=0.11.10",
+    "sentence-transformers>=6.3.0",
 ]
 
 [dependency-groups]
@@ -36,4 +37,5 @@ markers = [
     "e2task2: fixed-size chunking with overlap",
     "e2task3: heading-aware chunking",
     "e2task4: table chunking (whole vs split by row)",
+    "e3task1: embedding function with a local model",
 ]
