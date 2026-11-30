@@ -10,8 +10,11 @@ The citation step is what makes an answer checkable: a reader can jump from
 
 Guardrails in code (the prompt asks; code enforces what it can check):
   - no sources retrieved      -> NOT_FOUND without calling the LLM at all
-  - model says NOT_FOUND      -> normalised to exactly NOT_FOUND, no citations
-                                 (a non-answer must not look evidence-backed)
+  - model says only NOT_FOUND -> normalised to exactly NOT_FOUND, no citations
+                                 (a bare non-answer must not look evidence-backed)
+  - NOT_FOUND + explanation   -> kept as written, with its citations ("hedged"):
+                                 "...specify this. [S1] mentions phone + OTP..."
+                                 is useful even though the model declined
   - made-up [Sn] numbers      -> reported in invalid_citations
   - answer with no citations  -> grounded == False, so the UI can warn
 """
@@ -54,6 +57,11 @@ class Answer:
         return is_not_found(self.text)
 
     @property
+    def hedged(self) -> bool:
+        """Declined, but explained what the sources DO say (with citations)."""
+        return self.not_found and self.text.strip() != NOT_FOUND
+
+    @property
     def grounded(self) -> bool:
         """Answered AND backed by at least one real citation, with no invented ones.
 
@@ -88,11 +96,15 @@ def answer(
     prompt = build_prompt(question, results)
     reply = chat(prompt.messages, model=model)
 
-    if is_not_found(reply.text):
-        # Normalise: drop the trailing "[S1][S2]..." the model tends to add, so a
-        # non-answer isn't displayed with a list of "supporting" sources.
+    if is_not_found(reply.text) and not _explanation_after_not_found(reply.text):
+        # Bare decline, maybe with stray "[S1][S2]": normalise, so a non-answer
+        # isn't displayed with a list of "supporting" sources.
         text, citations, invalid = NOT_FOUND, [], []
     else:
+        # An answer - or a decline that explains what the sources do cover.
+        # Found in Epic 5 evaluation on a second PRD: qwen2.5:7b often opens
+        # with the NOT_FOUND sentence and then explains; discarding that text
+        # (as the first version of this guardrail did) hid useful information.
         text = reply.text
         citations, invalid = parse_citations(text, prompt.sources)
 
@@ -105,6 +117,12 @@ def answer(
         retrieved=results,
         llm=reply,
     )
+
+
+def _explanation_after_not_found(text: str) -> str:
+    """What follows the NOT_FOUND sentence, minus citation markers and punctuation."""
+    rest = text.strip()[len(NOT_FOUND):]
+    return CITATION_PATTERN.sub("", rest).strip(" .,;:-\n")
 
 
 def parse_citations(text: str, sources: list[Chunk]) -> tuple[list[Citation], list[int]]:

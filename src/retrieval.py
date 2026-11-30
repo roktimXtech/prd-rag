@@ -9,6 +9,10 @@ from src.vector_store import SearchResult, VectorStore
 
 # Every answer in the Epic 4 eval landed in the top 2; 4 leaves room for
 # questions that need 2-3 sections, and for longer documents.
+# k=6 was measured (Epic 5, rental PRD added): retrieval hit@k rose 77% -> 91%
+# on the rental set, but ANSWERS did not improve there and got worse on the
+# demo set (13/14 -> 12/14): extra chunks distract the 7B model more than they
+# help it. Re-measure before changing (python -m src.evaluation answers --k N).
 DEFAULT_K = 4
 
 

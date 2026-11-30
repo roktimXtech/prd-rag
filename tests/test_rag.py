@@ -346,3 +346,97 @@ def test_real_model_answers_out_of_scope_instead_of_not_found(demo_index, questi
     a = answer(demo_index, question)
     assert not a.not_found and a.grounded
     assert any(p in a.text.lower() for p in ("out of scope", "not in this version", "not included"))
+
+
+# ---------------------------------------------------------------------------
+# Hedged declines (found evaluating the rental PRD)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.e5task4
+def test_hedged_decline_keeps_its_explanation_and_citations(demo_index, scripted_llm):
+    from src.prompt import NOT_FOUND
+    from src.rag import answer
+
+    reply = f"{NOT_FOUND} [S1] mentions a success-based brokerage fee but does not provide the percentage."
+    scripted_llm(reply)
+    a = answer(demo_index, "What percentage is the brokerage fee?")
+    assert a.text == reply                      # not discarded any more
+    assert a.not_found and a.hedged and not a.grounded
+    assert [c.number for c in a.citations] == [1]
+
+
+@pytest.mark.e5task4
+@pytest.mark.parametrize("reply", [
+    "The PRD does not specify this.",
+    "The PRD does not specify this. [S1][S2][S3]",
+    "The PRD does not specify this. [S1], [S2].",
+])
+def test_bare_decline_with_stray_citations_is_still_normalised(demo_index, scripted_llm, reply):
+    from src.prompt import NOT_FOUND
+    from src.rag import answer
+
+    scripted_llm(reply)
+    a = answer(demo_index, "q?")
+    assert a.text == NOT_FOUND and a.citations == [] and not a.hedged
+
+
+@pytest.mark.e5task4
+def test_cli_hedged_answer_shows_sources_with_a_note(run_cli, scripted_llm):
+    scripted_llm("The PRD does not specify this. [S1] mentions retries but not their timing.")
+    out = run_cli("--ask", "When are retries scheduled?").out
+    assert "(the PRD doesn't answer this directly - the sources below show what it does say)" in out
+    assert "Sources:\n  [S1] " in out
+
+
+@pytest.mark.e5task4
+def test_cli_hedged_answer_without_citations_has_no_dangling_reference(run_cli, scripted_llm):
+    scripted_llm("The PRD does not specify this. It only covers delivery statuses.")
+    out = run_cli("--ask", "When are retries scheduled?").out
+    assert "(the PRD doesn't answer this directly)" in out and "Sources:" not in out
+
+
+# ---------------------------------------------------------------------------
+# Second evaluation set: the rental PRD (local file; skipped if absent)
+# ---------------------------------------------------------------------------
+
+RENTAL_PDF = "./data/raw/Rental_Marketplace_App.pdf"
+needs_rental = pytest.mark.skipif(not __import__("os").path.exists(RENTAL_PDF),
+                                  reason="data/raw/Rental_Marketplace_App.pdf not present (PDFs are gitignored)")
+
+
+@pytest.fixture(scope="module")
+def rental_index(tmp_path_factory):
+    from src.indexing import build_index
+
+    return build_index(RENTAL_PDF, cache_dir=tmp_path_factory.mktemp("rental"))
+
+
+@pytest.mark.e5task4
+@needs_rental
+def test_rental_retrieval_meets_baseline(rental_index):
+    """Baseline at k=4: 17/22 in the top 4. Known misses: agents~brokers,
+    the rental-houses half of the revenue question, "decided before building",
+    map view (Phase 2), monthly rent (Out of Scope)."""
+    from src.evaluation import RENTAL_CASES, evaluate, hit_at
+
+    results = evaluate(rental_index, RENTAL_CASES)
+    assert hit_at(results, 4) >= 17 / 22
+
+
+@pytest.mark.e5task4
+@pytest.mark.ollama
+@needs_rental
+@needs_ollama
+def test_rental_answer_eval_meets_baseline(rental_index):
+    """qwen2.5:7b on the rental PRD: 8/21 answerable originally, 9/21 with the
+    partial-answer/later-phase rules. Most failures are the 7B model declining
+    answers that need a small inference ("no email/password" -> "No"); see
+    the Epic 5 notes. The traps must always be declined."""
+    from src.evaluation import RENTAL_ANSWER_CASES, evaluate_answers
+
+    results = evaluate_answers(rental_index, RENTAL_ANSWER_CASES)
+    answerable = [r for r in results if not r.case.expect_not_found]
+    traps = [r for r in results if r.case.expect_not_found]
+    assert all(r.passed for r in traps), [r.case.question for r in traps if not r.passed]
+    assert sum(r.passed for r in answerable) >= 9

@@ -21,7 +21,10 @@ def format_answer(a: Answer, full: bool = False, show_question: bool = True) -> 
     if show_question:
         out.append(f"Q: {a.question}")
     out.append(f"A: {a.text}\n")
-    if a.not_found:
+    if a.hedged:
+        out.append("  (the PRD doesn't answer this directly"
+                   + (" - the sources below show what it does say)" if a.citations else ")"))
+    elif a.not_found:
         out.append("  (no answer in the PRD - nothing to cite)")
     elif not a.grounded:
         out.append("  warning: this answer cites no valid source - it may not come from the PRD")

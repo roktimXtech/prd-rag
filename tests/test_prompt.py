@@ -214,4 +214,27 @@ def test_rules_put_out_of_scope_before_not_found_without_naming_eval_cases():
     assert "out of scope" in SYSTEM_PROMPT and "Not in this version" in SYSTEM_PROMPT
     assert "inbox" not in SYSTEM_PROMPT.lower() and "notification center" not in SYSTEM_PROMPT.lower()
     user = build_prompt("q?", [_result(0, "x")]).messages[1]["content"]
-    assert user.index("out of scope") < user.index("Only if the sources don't address")
+    assert user.index("out of scope") < user.index("Only if no source addresses")
+
+
+@pytest.mark.e5task4
+def test_rules_allow_partial_and_inferred_answers_and_flag_later_phases():
+    """Added after evaluating a second PRD (rental): the model refused answers
+    that needed a small inference and treated a Phase 3 feature as in the MVP."""
+    from src.prompt import NOT_FOUND, SYSTEM_PROMPT, build_prompt
+
+    assert "answer that part and say which part the PRD does not cover" in SYSTEM_PROMPT
+    assert "only when no source addresses the question at all" in SYSTEM_PROMPT
+    assert "later phase" in SYSTEM_PROMPT and "NOT part of the first release" in SYSTEM_PROMPT
+    user = build_prompt("q?", [_result(0, "x")]).messages[1]["content"]
+    assert "answer that part and say what the PRD does not cover" in user
+    assert user.rstrip().endswith(f"reply exactly: {NOT_FOUND}")
+
+
+@pytest.mark.e5task4
+@pytest.mark.parametrize("leak", ["email", "password", "otp", "tinsukia", "phase 3", "brokerage", "inbox"])
+def test_rule_examples_come_from_neither_eval_set(leak):
+    """Examples in the rules must not be answers from the demo or rental evals."""
+    from src.prompt import SYSTEM_PROMPT
+
+    assert leak not in SYSTEM_PROMPT.lower()

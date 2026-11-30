@@ -9,9 +9,9 @@ feels OK" into numbers we can compare before and after a change:
          (1.0 = always first, 0.5 = typically second, 0 = never found)
 
 Run the reports:
-    uv run python -m src.evaluation [numpy|chroma]     # retrieval (no LLM)
-    uv run python -m src.evaluation answers            # answers (needs Ollama)
-    uv run python -m src.evaluation schema             # schema vs expected (needs Ollama)
+    uv run python -m src.evaluation [retrieval] [--set demo|rental] [--store numpy|chroma] [--k N]
+    uv run python -m src.evaluation answers [--set ...] [--k N]    # answers (needs Ollama)
+    uv run python -m src.evaluation schema [--set ...]             # schema vs expected (needs Ollama)
 """
 
 from dataclasses import dataclass
@@ -214,28 +214,124 @@ def answer_report(results: list[AnswerResult]) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Second PRD: data/raw/Rental_Marketplace_App.pdf (a real scope-of-work doc)
+# ---------------------------------------------------------------------------
+# Expectations were written BEFORE running the system on these questions, so
+# the set can't be fitted to its output. Retrieval cases all use the same
+# a-priori bar (answer section in the top 4) instead of per-case ranks.
+# Headings are where the text actually landed after extraction - including
+# known extraction faults (e.g. "Future Vision" filed under Out of Scope).
+
+_TOP4 = 4
+OUT = "Explicitly Out of Scope (for now)"
+PHASE2 = "Phase 2 Scope (once there's traction)"
+PHASE3 = "Phase 3 Scope (established, established platform)"
+
+RENTAL_CASES: list[EvalCase] = [
+    EvalCase("How do users log in?", ("Auth:", "Infrastructure"), _TOP4),
+    EvalCase("Which city launches first?", ("Go-to-market principle:",), _TOP4),
+    EvalCase("What types of listings are supported?", ("Overview", "listing type"), _TOP4),
+    EvalCase("What are the listing statuses?", ("Infrastructure", "New listing workflow:"), _TOP4),
+    EvalCase("Which geocoding API is the recommended default?", ("Tenant search options:",), _TOP4),
+    EvalCase("Can an Owner approve listings?", ("Roles & Access", "Admin", "New listing workflow:"), _TOP4),
+    EvalCase("Can I sign in with email and password?", ("Auth:",), _TOP4),
+    EvalCase("Can real estate agents list properties?", ("Brokers:",), _TOP4),        # synonym: agents ~ brokers
+    EvalCase("Can a landlord also use the app as a tenant?", ("Roles & Access",), _TOP4),  # landlord ~ owner
+    # Two-part comparison: one case per half, to see which half retrieval misses.
+    EvalCase("How does the platform make money from homestays vs. long-term rentals?",
+             ("Homestays & service apartments:",), _TOP4),
+    EvalCase("How does the platform make money from homestays vs. long-term rentals?",
+             ("Rental houses:",), _TOP4),
+    EvalCase("What still needs to be decided before building?", ("To settle before building:",), _TOP4),
+    EvalCase("Why is an address geocoded only once?", ("Flow:",), _TOP4),
+    EvalCase("Will there be in-app chat at launch?", (PHASE3,), _TOP4),
+    EvalCase("Is a map view part of the MVP?", (PHASE2,), _TOP4),
+    EvalCase("How often are owners asked if a listing is still available?", (PHASE2,), _TOP4),
+    EvalCase("Does the app collect monthly rent?", (OUT,), _TOP4),
+    EvalCase("Are virtual tours supported?", (OUT,), _TOP4),
+    EvalCase("Will it launch in several cities at once?", (OUT, "Go-to-market principle:"), _TOP4),
+    EvalCase("What filters can tenants search by?", ("Tenant-facing", "listing type"), _TOP4),
+    EvalCase("What are the long-term plans beyond housing?", (OUT,), _TOP4),
+    EvalCase("What could be shared with future verticals?", (OUT,), _TOP4),
+]
+
+_NOT_MVP: Fact = ("not part of the mvp", "not in the mvp", "not included in the mvp", "not at launch",
+                  "later phase", "phase 2", "phase 3", "not available at launch")
+
+RENTAL_ANSWER_CASES: list[AnswerCase] = [
+    AnswerCase("How do users log in?", ("otp",)),
+    AnswerCase("Which city launches first?", ("tinsukia",)),
+    AnswerCase("What types of listings are supported?", ("rental house", "homestay", "service apartment")),
+    AnswerCase("What are the listing statuses?", ("draft", "pending", "live", ("rented", "expired"))),
+    AnswerCase("Which geocoding API is the recommended default?", ("mapbox",)),
+    AnswerCase("Can an Owner approve listings?", ("admin",)),
+    AnswerCase("Can I sign in with email and password?", ("otp",)),
+    AnswerCase("Can real estate agents list properties?", ("broker",)),
+    AnswerCase("Can a landlord also use the app as a tenant?", (("yes", "both", "same person", "at once"),)),
+    # Both halves must be answered: the fee model AND how rental-house deals differ.
+    AnswerCase("How does the platform make money from homestays vs. long-term rentals?",
+               ("brokerage", ("offline", "self-report", "hold fee", "harder to enforce"))),
+    AnswerCase("What still needs to be decided before building?", (("trigger",),)),
+    AnswerCase("Why is an address geocoded only once?", (("cost", "fast"),)),
+    AnswerCase("Will there be in-app chat at launch?", (_NOT_MVP,)),
+    AnswerCase("Is a map view part of the MVP?", (_NOT_MVP,)),
+    AnswerCase("How often are owners asked if a listing is still available?", ("7 days",)),
+    AnswerCase("Does the app collect monthly rent?", (_OUT_OF_SCOPE,)),
+    AnswerCase("Are virtual tours supported?", (_OUT_OF_SCOPE,)),
+    AnswerCase("Will it launch in several cities at once?", (("one city", "single city", "single-city", "tinsukia"),)),
+    AnswerCase("What filters can tenants search by?", ("budget", "bhk", "furnished", "listing type")),
+    AnswerCase("What are the long-term plans beyond housing?", (("job", "daily-wage", "local services"),)),
+    AnswerCase("What could be shared with future verticals?", ("otp", "role", ("geocod", "location"))),
+    # Traps: the topic is discussed, the specific fact isn't there.
+    AnswerCase("What percentage is the brokerage fee?", expect_not_found=True),
+    AnswerCase("Which database will the backend use?", expect_not_found=True),
+    AnswerCase("When is the launch date?", expect_not_found=True),
+    AnswerCase("How much does a featured listing cost?", expect_not_found=True),
+]
+
+
+@dataclass(frozen=True)
+class EvalSet:
+    pdf: str
+    retrieval: list[EvalCase]
+    answers: list[AnswerCase]
+    expected_schema: str | None  # path to a hand-written schema, if there is one
+
+
+EVAL_SETS: dict[str, EvalSet] = {
+    "demo": EvalSet("data/raw/demo_prd.pdf", DEMO_CASES, DEMO_ANSWER_CASES, "tests/fixtures/demo_schema.json"),
+    "rental": EvalSet("data/raw/Rental_Marketplace_App.pdf", RENTAL_CASES, RENTAL_ANSWER_CASES, None),
+}
+
+
 if __name__ == "__main__":
-    import sys
+    import argparse
+    from pathlib import Path
 
     from src.indexing import build_chroma_index, build_index
 
-    args = sys.argv[1:]
-    backend = next((a for a in args if a in ("numpy", "chroma")), "numpy")
-    store = {"numpy": build_index, "chroma": build_chroma_index}[backend]("data/raw/demo_prd.pdf")
-    if "answers" in args:
-        print(answer_report(evaluate_answers(store, DEMO_ANSWER_CASES)))
-    elif "schema" in args:
-        from pathlib import Path
+    parser = argparse.ArgumentParser(description="Run an evaluation set.")
+    parser.add_argument("kind", nargs="?", choices=["retrieval", "answers", "schema"], default="retrieval")
+    parser.add_argument("--set", dest="name", choices=sorted(EVAL_SETS), default="demo")
+    parser.add_argument("--store", choices=["numpy", "chroma"], default="numpy")
+    parser.add_argument("--k", type=int, default=DEFAULT_K)
+    args = parser.parse_args()
 
+    es = EVAL_SETS[args.name]
+    store = {"numpy": build_index, "chroma": build_chroma_index}[args.store](es.pdf)
+    print(f"set: {args.name}   store: {args.store}   k: {args.k}")
+    if args.kind == "answers":
+        print(answer_report(evaluate_answers(store, es.answers, args.k)))
+    elif args.kind == "schema":
         from src.schema import Schema
         from src.schema_compare import compare_schemas, comparison_report
         from src.schema_extraction import extract_schema
 
-        expected = Schema.model_validate_json(Path("tests/fixtures/demo_schema.json").read_text(encoding="utf-8"))
         x = extract_schema(store)
-        print(f"valid: {x.ok}   attempts: {len(x.attempts)}   errors: {x.report.errors}")
-        if x.schema is not None:
+        print(f"section: {x.section!r}   valid: {x.ok}   attempts: {len(x.attempts)}   errors: {x.report.errors}")
+        if es.expected_schema and x.schema is not None:
+            expected = Schema.model_validate_json(Path(es.expected_schema).read_text(encoding="utf-8"))
             print(comparison_report(compare_schemas(expected, x.schema)))
     else:
-        print(f"store: {backend}")
-        print(report(evaluate(store, DEMO_CASES)))
+        print(report(evaluate(store, es.retrieval, args.k), args.k))
