@@ -9,6 +9,7 @@
     uv run python main.py --ask "Q1" --ask "Q2" --k 6
     uv run python main.py --ask "..." --retrieval-only --full         # just the retrieved chunks
     uv run python main.py --ask "..." --store chroma --model llama3.2:3b
+    uv run python main.py --chat                                       # interactive question loop
     uv run python main.py --schema                                     # extract the database schema
     uv run python main.py --schema --expected tests/fixtures/demo_schema.json
 """
@@ -19,6 +20,7 @@ from collections import Counter
 from pathlib import Path
 
 from src.cache import DEFAULT_CACHE_DIR, load_or_extract
+from src.chat_loop import run_chat, warm_up
 from src.chunking import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_OVERLAP,
@@ -26,6 +28,7 @@ from src.chunking import (
     fixed_size_chunks,
     heading_aware_chunks,
 )
+from src.display import format_answer
 from src.indexing import build_chroma_index, build_index
 from src.llm import DEFAULT_MODEL, LLMError
 from src.logger import setup_logging
@@ -62,6 +65,7 @@ def main() -> None:
                         help="with --ask: show the retrieved chunks instead of asking the LLM")
     parser.add_argument("--model", default=DEFAULT_MODEL,
                         help=f"Ollama model for answers and schema (default: {DEFAULT_MODEL})")
+    parser.add_argument("--chat", action="store_true", help="interactive question loop")
     parser.add_argument("--schema", action="store_true",
                         help="extract a database schema from the PRD's data requirements")
     parser.add_argument("--section", help="with --schema: exact top-level heading to use (default: auto-detect)")
@@ -72,8 +76,17 @@ def main() -> None:
                         help=f"with --schema: repair attempts on invalid output (default: {DEFAULT_MAX_REPAIRS})")
     args = parser.parse_args()
 
+    modes = [flag for flag, on in (("--chat", args.chat), ("--schema", args.schema),
+                                   ("--ask", bool(args.ask)), ("--chunks", args.chunks)) if on]
+    if len(modes) > 1:
+        parser.error(f"choose one of {', '.join(modes)}")
+
     setup_logging()
     chunker = CHUNKERS[args.strategy]
+
+    if args.chat:
+        run_chat_mode(args, parser, chunker)
+        return
 
     if args.schema:
         run_schema(args, parser, chunker)
@@ -150,6 +163,23 @@ def print_results(question: str, results: list[SearchResult], full: bool) -> Non
     print()
 
 
+def run_chat_mode(args: argparse.Namespace, parser: argparse.ArgumentParser, chunker) -> None:
+    if not 1 <= args.k <= 20:
+        parser.error(f"--k must be between 1 and 20, got {args.k}")
+    try:
+        store = STORES[args.store](args.pdf, chunker=chunker,
+                                   chunk_size=args.chunk_size, overlap=args.overlap)
+    except ValueError as e:
+        parser.error(str(e))
+    print("Loading models...", flush=True)
+    try:
+        warm_up(args.model)
+    except LLMError as e:  # nothing to chat with: say how to fix it
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    run_chat(store, k=args.k, model=args.model, full=args.full)
+
+
 def run_schema(args: argparse.Namespace, parser: argparse.ArgumentParser, chunker) -> None:
     """--schema: extract, print, save, optionally score. Exit 1 if the schema is invalid."""
     if args.max_repairs < 0:
@@ -205,33 +235,7 @@ def print_schema(x: SchemaExtraction) -> None:
 
 
 def print_answer(a: Answer, full: bool) -> None:
-    """The answer, then the sources it cited (and, with --full, the uncited ones)."""
-    print(f"Q: {a.question}")
-    print(f"A: {a.text}\n")
-    if a.not_found:
-        print("  (no answer in the PRD - nothing to cite)")
-    elif not a.grounded:
-        print("  warning: this answer cites no valid source - it may not come from the PRD")
-    cited = {c.number for c in a.citations}
-    if a.citations:
-        print("Sources:")
-        for c in a.citations:
-            print(f"  [S{c.number}] {_location(c.chunk)}")
-    if full:
-        for n, chunk in enumerate(a.sources, start=1):
-            if n not in cited:
-                print(f"  (S{n} not cited) {_location(chunk)}")
-    if a.invalid_citations:
-        print(f"  warning: cites sources that don't exist: "
-              + ", ".join(f"[S{n}]" for n in a.invalid_citations))
-    llm = f"{a.llm.model}, {a.llm.seconds:.1f}s" if a.llm else "LLM not called"
-    print(f"  ({llm}, {len(a.sources)} sources shown)\n")
-
-
-def _location(chunk: Chunk) -> str:
-    pages = ", ".join(map(str, chunk["pages"]))
-    section = " > ".join(chunk["heading_path"]) or "(no heading)"
-    return f"{section} (p{pages})"
+    print(format_answer(a, full), end="")
 
 
 if __name__ == "__main__":
