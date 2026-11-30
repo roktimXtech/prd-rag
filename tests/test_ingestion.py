@@ -756,9 +756,13 @@ def test_returns_a_non_trivial_list_of_blocks(blocks):
 def test_every_block_has_the_required_shape(blocks):
     # Task 6 added "table" blocks, which also carry their structured "rows".
     # Epic 2 Task 1 added "level" to headings (for heading paths).
+    # Epic 4 retrieval fix added "list_item" to bullet-item body blocks.
     extra = {"table": {"rows"}, "heading": {"level"}, "body": set()}
     for i, b in enumerate(blocks):
         expected_keys = {"text", "type", "page"} | extra.get(b["type"], set())
+        if b.get("list_item"):
+            assert b["type"] == "body" and b["list_item"] is True
+            expected_keys = expected_keys | {"list_item"}
         assert set(b) == expected_keys, f"block {i} has keys {set(b)}"
         assert isinstance(b["text"], str), f"block {i} text is {type(b['text'])}"
         assert b["type"] in ("heading", "body", "table"), f"block {i} type is {b['type']!r}"
@@ -1240,13 +1244,27 @@ def test_no_cid_placeholders_survive_in_demo_blocks(blocks):
 
 
 @pytest.mark.task7
-def test_goals_bullets_form_one_body_block_under_their_heading(blocks):
+def test_goals_bullets_become_one_list_item_block_each(blocks):
+    """Originally the bullets merged into one paragraph; the Epic 4 retrieval
+    test showed merged bullets dilute each other, so each is now its own block."""
     texts = [b["text"] for b in blocks]
-    goals = blocks[texts.index("2. Goals") + 1]
-    assert goals["type"] == "body"
-    assert goals["text"].startswith("Provide a single API")
-    assert goals["text"].endswith("Support templated messages with variable substitution.")
-    assert blocks[texts.index("2. Goals") + 2]["text"] == "3. User Roles"
+    start = texts.index("2. Goals") + 1
+    goals = blocks[start:start + 4]
+    assert [b["text"] for b in goals] == [
+        "Provide a single API for sending notifications across channels.",
+        "Allow users to manage their notification preferences per channel.",
+        "Track delivery status and provide retry on failure.",
+        "Support templated messages with variable substitution.",
+    ]
+    assert all(b["type"] == "body" and b.get("list_item") for b in goals)
+    assert blocks[start + 4]["text"] == "3. User Roles"
+
+
+@pytest.mark.task7
+def test_demo_list_items_are_exactly_the_eight_bullets(blocks):
+    items = [b for b in blocks if b.get("list_item")]
+    assert len(items) == 8  # 4 Goals + 4 Non-Functional Requirements
+    assert not any(b.get("list_item") for b in blocks if b["text"].startswith("NotifyHub is"))
 
 
 @pytest.mark.task7
@@ -1366,7 +1384,7 @@ def test_main_prints_blocks_and_summary(tmp_path, monkeypatch, capsys):
     main.main()
     out = capsys.readouterr().out
     assert "p1   heading  1. Overview" in out
-    assert out.rstrip().endswith("33 blocks: 10 body, 18 heading, 5 table")
+    assert out.rstrip().endswith("39 blocks: 16 body, 18 heading, 5 table")
 
 
 @pytest.mark.task9
@@ -1379,7 +1397,7 @@ def test_main_chunks_flag_prints_section_chunks(tmp_path, monkeypatch, capsys):
     main.main()
     out = capsys.readouterr().out
     assert "5. Data Requirements > 5.3 Template" in out
-    assert out.rstrip().endswith("16 chunks, 40-450 chars (avg 255)")
+    assert out.rstrip().endswith("22 chunks, 39-450 chars (avg 185)")
 
 
 @pytest.mark.task9
@@ -1393,3 +1411,85 @@ def test_main_rejects_bad_overlap_as_usage_error(tmp_path, monkeypatch, capsys):
         main.main()
     assert exc.value.code == 2  # argparse usage error, not a traceback
     assert "overlap must be in" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Epic 4 retrieval fix: bullet items as separate blocks
+# ---------------------------------------------------------------------------
+
+
+def _body_word(text, top, x0):
+    return word(text, top, x0=x0)  # 10pt Helvetica body word from conftest
+
+
+@pytest.mark.task7
+@pytest.mark.parametrize("glyph", ["(cid:127)", "•", "●", "▪"])
+def test_bullet_glyph_flags_the_next_word_as_list_start(glyph):
+    from src.ingestion import _strip_cid_words
+
+    out = _strip_cid_words([word(glyph, 100, x0=60), word("Provide", 100, x0=78), word("API", 100, x0=120)])
+    assert [w["text"] for w in out] == ["Provide", "API"]
+    assert out[0].get("list_start") is True and "list_start" not in out[1]
+
+
+@pytest.mark.task7
+@pytest.mark.parametrize("dash", ["-", "–", "—", "*"])
+def test_dashes_are_not_treated_as_bullets(dash):
+    from src.ingestion import _strip_cid_words
+
+    out = _strip_cid_words([word("email", 100), word(dash, 100, x0=110), word("SMS", 100, x0=120)])
+    assert [w["text"] for w in out] == ["email", dash, "SMS"]
+    assert not any(w.get("list_start") for w in out)
+
+
+@pytest.mark.task7
+def test_hyphen_join_keeps_list_start():
+    from src.ingestion import _join_hyphenated
+
+    first = {**word("notifi-", 100, x0=78), "list_start": True}
+    (joined,) = _join_hyphenated([first, word("cation", 114, x0=78)])
+    assert joined["text"] == "notification" and joined.get("list_start") is True
+
+
+def _list_words():
+    """Two bullet items (one wrapping onto a 2nd line), then a normal paragraph."""
+    from src.ingestion import _strip_cid_words
+
+    return _strip_cid_words([
+        word("•", 100, x0=60), _body_word("First", 100, 78), _body_word("item", 100, 110),
+        _body_word("wraps", 114, 78),                      # same indent: still item 1
+        word("•", 136, x0=60), _body_word("Second", 136, 78),
+        _body_word("Paragraph", 160, 60), _body_word("resumes", 160, 120),  # back at margin
+    ])
+
+
+@pytest.mark.task7
+def test_group_words_makes_one_block_per_bullet_and_ends_list_at_margin():
+    from src.ingestion import _group_words
+
+    assert _group_words(_list_words(), 10.0, 1) == [
+        {"text": "First item wraps", "type": "body", "page": 1, "list_item": True},
+        {"text": "Second", "type": "body", "page": 1, "list_item": True},
+        {"text": "Paragraph resumes", "type": "body", "page": 1},
+    ]
+
+
+@pytest.mark.task7
+def test_heading_ends_a_list_item():
+    from src.ingestion import _group_words, _strip_cid_words
+
+    words = _strip_cid_words([word("•", 100, x0=60), _body_word("Item", 100, 78),
+                              word("Next", 130, x0=60, size=18, bold=True)])
+    blocks = _group_words(words, 10.0, 1)
+    assert [(b["type"], b.get("list_item", False)) for b in blocks] == [("body", True), ("heading", False)]
+
+
+@pytest.mark.task7
+def test_list_items_without_positions_still_split_at_each_bullet():
+    """Hand-built words with no x0/top: no indent check, bullets still split."""
+    from src.ingestion import _group_words
+
+    words = [{"text": "a", "size": 10.0, "fontname": "H", "list_start": True},
+             {"text": "b", "size": 10.0, "fontname": "H"},
+             {"text": "c", "size": 10.0, "fontname": "H", "list_start": True}]
+    assert [b["text"] for b in _group_words(words, 10.0, 1)] == ["a b", "c"]

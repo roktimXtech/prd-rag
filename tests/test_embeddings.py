@@ -108,7 +108,7 @@ def test_demo_chunks_embed_without_truncation_warnings(section_chunks, caplog):
     from src.embeddings import embed_texts
 
     v = embed_texts([embedding_text(c) for c in section_chunks])
-    assert v.shape[0] == len(section_chunks) == 16
+    assert v.shape[0] == len(section_chunks) == 22
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
@@ -260,10 +260,11 @@ def test_build_index_embeds_every_chunk_with_its_heading_header(fake_embed, tmp_
     from src.indexing import build_index
 
     store = build_index(DEMO_PDF, cache_dir=tmp_path)
-    assert len(store) == 16 and store.vectors.shape == (16, 384)
+    assert len(store) == 22 and store.vectors.shape == (22, 384)
     (texts,) = fake_embed
     assert texts == [embedding_text(c) for c in store.chunks]
-    assert texts[5].startswith("4. Functional Requirements > 4.1 Notification Sending\n\n")
+    sending = next(t for t in texts if "POST /notifications" in t)  # by content, not position
+    assert sending.startswith("4. Functional Requirements > 4.1 Notification Sending\n\n")
 
 
 @pytest.mark.e3task2
@@ -307,7 +308,7 @@ def test_saved_meta_records_how_the_index_was_built(fake_embed, tmp_path):
     _, meta = NumpyVectorStore.load(tmp_path, "demo_prd")
     assert meta["model"] == MODEL_NAME
     assert meta["chunker"] == "heading_aware_chunks"
-    assert (meta["chunk_size"], meta["overlap"], meta["count"], meta["dim"]) == (600, 100, 16, 384)
+    assert (meta["chunk_size"], meta["overlap"], meta["count"], meta["dim"]) == (600, 100, 22, 384)
     assert len(meta["fingerprint"]) == 64
 
 
@@ -384,7 +385,7 @@ def test_query_vector_fits_the_stored_index(tmp_path):
     from src.indexing import build_index
 
     store = build_index(DEMO_PDF, cache_dir=tmp_path)
-    scores = store.vectors @ embed_query(QUERY)  # (16, 384) @ (384,) -> 16 scores
+    scores = store.vectors @ embed_query(QUERY)  # (22, 384) @ (384,) -> 22 scores
     assert scores.shape == (len(store),)
     assert np.all((scores >= -1.0001) & (scores <= 1.0001))  # cosine range
 

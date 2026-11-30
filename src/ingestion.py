@@ -7,8 +7,14 @@ from typing import Literal, NotRequired, TypedDict
 logger = logging.getLogger(__name__)
 
 # "(cid:127)" is how pdfminer spells a glyph it can't map to Unicode, typically
-# a bullet or symbol from an embedded font. It carries no meaning for RAG.
+# a bullet or symbol from an embedded font. Its text means nothing, but its
+# POSITION does: a glyph-only word marks the start of a list item.
 CID_PATTERN = re.compile(r"\(cid:\d+\)")
+
+# Bullet characters that extract as real Unicode (e.g. Google Docs / Word
+# exports). Dashes ("-", "–", "—") and "*" are deliberately excluded: as
+# standalone words they are far more often punctuation ("email – SMS").
+BULLET_GLYPHS = {"•", "●", "▪", "◦", "‣", "■", "□", "➢"}
 
 # Header/footer zone: the top/bottom slice of each page, as a fraction of page
 # height. 7% of US Letter (792pt) is ~55pt. Demo PRD headings start at 63.7pt,
@@ -29,6 +35,9 @@ class DocumentBlock(TypedDict):
     page: int
     rows: NotRequired[list[list[str]]]  # tables only: the structured cells (rows[0] = header)
     level: NotRequired[int]  # headings only: 1 = largest heading font in the document
+    # body only: True if this block is one bullet item. Chunking gives each item
+    # its own chunk, so one requirement isn't averaged away by its neighbours.
+    list_item: NotRequired[bool]
 
 class TableBlock(TypedDict):
     rows: list[list[str]]  # rows[0] is the header row
@@ -48,6 +57,8 @@ class WordDict(TypedDict):
     # words can omit them.
     top: NotRequired[float]
     bottom: NotRequired[float]
+    # Set by _strip_cid_words on the first word after a bullet glyph.
+    list_start: NotRequired[bool]
 
 def extract_text(filepath: str) -> str:
     """ 
@@ -130,16 +141,29 @@ def _strip_cid(text: str) -> str:
     return " ".join(CID_PATTERN.sub(" ", text).split())
 
 def _strip_cid_words(words: list[WordDict]) -> list[WordDict]:
-    """Strip cid placeholders from each word; drop words that were nothing but one.
+    """Strip cid placeholders; turn bullet glyphs into list-item boundaries.
 
-    Bullets are dropped rather than turned into "-": a list then reads as one
-    paragraph of sentences, which embeds fine and keeps a section together.
+    A word that is only a glyph (a cid placeholder, or a Unicode bullet like
+    "•") is dropped, and the next real word is flagged list_start=True so
+    _group_words starts a new list-item block there.
+
+    History: originally bullets were simply dropped and a list merged into one
+    paragraph. The Epic 4 retrieval test showed the cost: the NFR section's
+    four unrelated requirements became one averaged vector, and the PII
+    encryption bullet fell from rank 1 (alone) to rank 6 (merged).
     """
     cleaned = []
+    bullet_pending = False
     for w in words:
         text = _strip_cid(w["text"])
-        if text:
-            cleaned.append({**w, "text": text})
+        if not text or text in BULLET_GLYPHS:
+            bullet_pending = True
+            continue
+        word = {**w, "text": text}
+        if bullet_pending:
+            word["list_start"] = True
+            bullet_pending = False
+        cleaned.append(word)
     return cleaned
 
 def _remove_repeated_margins(pages: list[dict]) -> None:
@@ -207,7 +231,10 @@ def _join_hyphenated(words: list[WordDict]) -> list[WordDict]:
             and prev["text"][-2].isalpha()
             and w["text"][:1].islower()
         ):
-            out[-1] = {**w, "text": prev["text"][:-1] + w["text"]}
+            joined = {**w, "text": prev["text"][:-1] + w["text"]}
+            if prev.get("list_start"):  # keep the list-item boundary of the first half
+                joined["list_start"] = True
+            out[-1] = joined
         else:
             out.append(w)
     return out
@@ -347,15 +374,21 @@ def _group_words(
     """Merge consecutive same-type words into blocks.
 
     If heading_levels (font size -> level) is given, heading blocks get a "level".
+    A word flagged list_start begins a new body block marked list_item=True;
+    the item ends at the next bullet, a heading, or a line that starts left of
+    the item's indented text (the list is over, a normal paragraph resumes).
     """
     blocks: list[DocumentBlock] = []
     pending: list[str] = []
     pending_type: Literal["heading", "body"] | None = None
     pending_size: float | None = None
     pending_bottom: float | None = None  # bottom edge of the last word added
+    pending_top: float | None = None     # top edge of the last word added
+    pending_list = False                 # is the pending block a list item?
+    list_x0: float | None = None         # left edge of the item's text (its indent)
 
     def flush() -> None:
-        nonlocal pending, pending_type, pending_size, pending_bottom
+        nonlocal pending, pending_type, pending_size, pending_bottom, pending_top, pending_list, list_x0
         if pending_type is not None:
             text = " ".join(pending).strip()
             if text:
@@ -363,11 +396,16 @@ def _group_words(
                 # A heading block is always one font size (size changes split it).
                 if pending_type == "heading" and heading_levels and pending_size in heading_levels:
                     block["level"] = heading_levels[pending_size]
+                if pending_list and pending_type == "body":
+                    block["list_item"] = True
                 blocks.append(block)
         pending = []
         pending_type = None
         pending_size = None
         pending_bottom = None
+        pending_top = None
+        pending_list = False
+        list_x0 = None
 
     for word in words:
         word_type: Literal["heading", "body"] = (
@@ -377,12 +415,31 @@ def _group_words(
         if pending_type is not None and (
             word_type != pending_type
             or (word_type == "heading" and _starts_new_heading(word, size, pending_size, pending_bottom))
+            or word.get("list_start")
+            or (pending_list and _leaves_list_indent(word, pending_top, list_x0))
         ):
             flush()
+        if pending_type is None and word.get("list_start"):
+            pending_list = True
+            list_x0 = word.get("x0")
         pending_type = word_type
         pending_size = size
         pending_bottom = word.get("bottom")
+        pending_top = word.get("top")
         pending.append(word["text"])
 
     flush()
     return blocks
+
+def _leaves_list_indent(word: WordDict, prev_top: float | None, list_x0: float | None) -> bool:
+    """True if `word` starts a new line to the LEFT of the list item's text.
+
+    Bullet text is indented (demo PRD: glyph at x=60, text at x=78). A wrapped
+    line of the same item lines up with the text (x=78); a paragraph after the
+    list starts back at the margin (x=60). Needs positions; without them the
+    item simply continues until the next bullet or heading.
+    """
+    if None in (prev_top, list_x0) or "top" not in word or "x0" not in word:
+        return False
+    new_line = word["top"] - prev_top > word["size"] / 2
+    return new_line and word["x0"] < list_x0 - 1.0  # 1pt tolerance for rounding

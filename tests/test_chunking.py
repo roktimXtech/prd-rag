@@ -446,7 +446,7 @@ def test_demo_produces_one_chunk_per_section(section_chunks):
     assert [(c["kind"], c["heading_path"][-1]) for c in section_chunks] == [
         ("text", "NotifyHub — Unified Notification Service"),
         ("text", "1. Overview"),
-        ("text", "2. Goals"),
+        *[("text", "2. Goals")] * 4,  # one chunk per bullet item
         ("text", "3. User Roles"),
         ("table", "3.1 Role Permissions"),
         ("text", "4.1 Notification Sending"),
@@ -458,7 +458,7 @@ def test_demo_produces_one_chunk_per_section(section_chunks):
         ("table", "5.2 NotificationPreference"),
         ("table", "5.3 Template"),
         ("table", "5.4 NotificationLog"),
-        ("text", "6. Non-Functional Requirements"),
+        *[("text", "6. Non-Functional Requirements")] * 4,
         ("text", "7. Out of Scope"),
     ]
 
@@ -509,7 +509,7 @@ def test_demo_section_chunks_fit_size_and_model_limit(section_chunks):
 def test_demo_ids_sequential_and_deterministic(demo_blocks, section_chunks):
     from src.chunking import heading_aware_chunks
 
-    assert [int(c["chunk_id"].split(":")[1]) for c in section_chunks] == list(range(16))
+    assert [int(c["chunk_id"].split(":")[1]) for c in section_chunks] == list(range(22))
     assert heading_aware_chunks(demo_blocks, DEMO_PDF) == section_chunks
 
 
@@ -636,3 +636,43 @@ def test_demo_log_table_splits_with_header_at_small_size(demo_blocks):
     assert all(c["text"].startswith("| Field | Type | Description |") for c in log)
     fields = [line.split("|")[1].strip() for c in log for line in _body_lines(c["text"])]
     assert fields == ["id", "user_id", "template_id", "channel", "status", "attempt_count", "created_at"]
+
+
+# ---------------------------------------------------------------------------
+# Epic 4 retrieval fix: one chunk per bullet item
+# ---------------------------------------------------------------------------
+
+
+def item(text, page=1):
+    return {"text": text, "type": "body", "page": page, "list_item": True}
+
+
+@pytest.mark.e2task3
+def test_each_list_item_is_its_own_chunk_and_prose_stays_separate():
+    from src.chunking import heading_aware_chunks
+
+    blocks = [h("6. NFR", 1), body("intro"), item("500 rps"), item("PII encrypted"), body("outro")]
+    assert [(c["text"], c["heading_path"]) for c in heading_aware_chunks(blocks, "x.pdf")] == [
+        ("intro", ["6. NFR"]),
+        ("500 rps", ["6. NFR"]),
+        ("PII encrypted", ["6. NFR"]),
+        ("outro", ["6. NFR"]),
+    ]
+
+
+@pytest.mark.e2task3
+def test_long_list_item_is_still_windowed_to_size():
+    from src.chunking import heading_aware_chunks
+
+    long_item = item(" ".join(f"w{i}" for i in range(100)))
+    chunks = heading_aware_chunks([h("S", 1), long_item], "x.pdf", chunk_size=120, overlap=20)
+    assert len(chunks) > 1 and all(len(c["text"]) <= 120 for c in chunks)
+
+
+@pytest.mark.e2task3
+def test_fixed_size_baseline_ignores_list_items():
+    """The baseline stays structure-blind: items are joined like any other text."""
+    from src.chunking import fixed_size_chunks
+
+    (c,) = fixed_size_chunks([h("S", 1), item("a"), item("b")], "x.pdf")
+    assert c["text"] == "S\n\na\n\nb"

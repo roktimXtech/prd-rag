@@ -20,7 +20,7 @@ DEFAULT_CACHE_DIR = Path("data/processed")
 # The content hash catches a changed PDF, but NOT changed extraction code:
 # fix a heading bug and the PDF's hash is the same, so the old (buggy) blocks
 # would keep being served. Bump this whenever ingestion output changes.
-CACHE_VERSION = 2  # 2: heading blocks gained "level"
+CACHE_VERSION = 3  # 2: heading blocks gained "level"; 3: bullet items are separate blocks
 
 
 def file_sha256(path: str | Path) -> str:

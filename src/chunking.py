@@ -252,6 +252,9 @@ def heading_aware_chunks(
       3. Each table is a chunk of its own, never merged with prose, so its rows
          stay with their header row. Oversized tables are split by row with
          the header repeated in every piece (see table_pieces).
+      3b. Each bullet-list item (block with list_item=True) is a chunk of its
+         own. A list packs unrelated requirements together; merged, the one a
+         question is about gets averaged away (Epic 4 retrieval finding).
       4. Heading text is NOT repeated in chunk text: it lives in heading_path
          and reaches the embedding via embedding_text(). The exception is a
          heading with nothing under it (e.g. the PRD's subtitle), which becomes
@@ -286,6 +289,12 @@ def heading_aware_chunks(
             flush_prose()
             for piece in table_pieces(block, chunk_size, overlap):
                 add(piece, [block["page"]], paths[i], "table")
+        elif block.get("list_item"):
+            # Each bullet is its own chunk: one requirement = one vector, so it
+            # isn't averaged together with unrelated neighbours.
+            flush_prose()
+            prose.append(i)
+            flush_prose()
         else:
             prose.append(i)
     flush_prose()

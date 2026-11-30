@@ -269,7 +269,7 @@ def test_main_ask_prints_ranked_results(run_main):
     out, _ = run_main("--ask", "Who can manage templates?")
     assert out.startswith("Q: Who can manage templates?")
     assert _ranks(out) == [1, 2, 3, 4]
-    assert "3. User Roles > 3.1 Role Permissions  [p1, demo_prd:0004:" in out
+    assert "3. User Roles > 3.1 Role Permissions  [p1, demo_prd:" in out
 
 
 @pytest.mark.e4task2
@@ -296,3 +296,45 @@ def test_main_ask_bad_input_is_a_usage_error(run_main, capsys, argv, msg):
         run_main(*argv)
     assert exc.value.code == 2
     assert msg in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Epic 4, Task 3: retrieval evaluation set (regression guard)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def eval_results(demo_index):
+    from src.evaluation import DEMO_CASES, evaluate
+
+    return evaluate(demo_index, DEMO_CASES)
+
+
+@pytest.mark.e4task3
+@pytest.mark.parametrize("i", range(16))
+def test_eval_case_reaches_required_rank(eval_results, i):
+    r = eval_results[i]
+    assert r.passed, f"{r.case.question!r}: answer at rank {r.rank}, need <= {r.case.max_rank}"
+
+
+@pytest.mark.e4task3
+def test_eval_set_size_matches_parametrize(eval_results):
+    assert len(eval_results) == 16
+
+
+@pytest.mark.e4task3
+def test_eval_aggregate_quality(eval_results):
+    from src.evaluation import hit_at, mrr
+
+    assert hit_at(eval_results, 4) == 1.0
+    assert mrr(eval_results) >= 0.9
+
+
+@pytest.mark.e4task3
+def test_metrics_on_hand_made_results():
+    from src.evaluation import CaseResult, EvalCase, hit_at, mrr
+
+    c = EvalCase("q", ("x",))
+    rs = [CaseResult(c, 1, 0.5), CaseResult(c, 2, 0.4), CaseResult(c, None, 0.1), CaseResult(c, 4, 0.3)]
+    assert hit_at(rs, 1) == 0.25 and hit_at(rs, 4) == 0.75
+    assert mrr(rs) == pytest.approx((1 + 0.5 + 0 + 0.25) / 4)

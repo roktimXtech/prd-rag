@@ -43,4 +43,5 @@ markers = [
     "e3task4: embedding sanity checks",
     "e4task1: cosine similarity",
     "e4task2: top-k retrieval",
+    "e4task3: retrieval evaluation set",
 ]
