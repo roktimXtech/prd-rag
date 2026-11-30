@@ -140,6 +140,78 @@ def test_demo_prompt_for_template_question(tmp_path):
     q = "Which fields does a template have?"
     p = build_prompt(q, retrieve(store, q))
     u = _user(p)
-    assert u.startswith("<context>\n[S1] 5. Data Requirements > 5.3 Template (page 3)\n| Field | Type | Description |")
+    # Task 4: tables reach the model as labelled records, not a Markdown grid.
+    assert u.startswith("<context>\n[S1] 5. Data Requirements > 5.3 Template (page 3)\n"
+                        "Table, one record per row:\n- Field: id; Type: UUID; Description: Unique identifier")
     assert len(p.sources) == 4  # all retrieved chunks fit the budget
     assert sum(len(m["content"]) for m in p.messages) < DEFAULT_MAX_CONTEXT_CHARS
+
+
+# ---------------------------------------------------------------------------
+# Epic 5, Task 4: tables as labelled records in the prompt
+# ---------------------------------------------------------------------------
+
+ROLE_TABLE = (
+    "| Role | Manage Templates | View Delivery Logs |\n"
+    "| --- | --- | --- |\n"
+    "| Admin | Yes | Yes |\n"
+    "| Developer | No | Yes |"
+)
+
+
+@pytest.mark.e5task4
+def test_table_becomes_one_labelled_record_per_row():
+    from src.prompt import table_as_records
+
+    assert table_as_records(ROLE_TABLE) == (
+        "Table, one record per row:\n"
+        "- Role: Admin; Manage Templates: Yes; View Delivery Logs: Yes\n"
+        "- Role: Developer; Manage Templates: No; View Delivery Logs: Yes"
+    )
+
+
+@pytest.mark.e5task4
+def test_parse_markdown_table_handles_escaped_pipes_and_alignment_rows():
+    from src.prompt import parse_markdown_table
+
+    md = "| Expr | Note |\n| :--- | ---: |\n| a\\|b | ok |"
+    assert parse_markdown_table(md) == [["Expr", "Note"], ["a|b", "ok"]]
+
+
+@pytest.mark.e5task4
+@pytest.mark.parametrize("text", ["Plain prose, not a table.", "| only header |\n| --- |", "| a |\nnot a row"])
+def test_non_tables_and_header_only_tables_are_left_unchanged(text):
+    from src.prompt import table_as_records
+
+    assert table_as_records(text) == text
+
+
+@pytest.mark.e5task4
+def test_empty_cells_are_omitted_from_records():
+    from src.prompt import table_as_records
+
+    md = "| Field | Type | Note |\n| --- | --- | --- |\n| id | UUID |  |"
+    assert table_as_records(md).endswith("- Field: id; Type: UUID")
+
+
+@pytest.mark.e5task4
+def test_only_table_chunks_are_rewritten_in_the_prompt():
+    from src.chunking import make_chunk
+    from src.prompt import format_source
+
+    table = make_chunk("x.pdf", 0, ROLE_TABLE, [1], ["3.1 Roles"], kind="table")
+    prose = make_chunk("x.pdf", 1, ROLE_TABLE, [1], ["3.1 Roles"], kind="text")
+    assert "Role: Developer; Manage Templates: No" in format_source(1, table)
+    assert "| Developer | No | Yes |" in format_source(2, prose)
+    assert table["text"] == ROLE_TABLE  # the stored chunk is not modified
+
+
+@pytest.mark.e5task4
+def test_rules_put_out_of_scope_before_not_found_without_naming_eval_cases():
+    """Rule 4 must not leak an eval answer (we removed an 'inbox' example)."""
+    from src.prompt import SYSTEM_PROMPT, build_prompt
+
+    assert "out of scope" in SYSTEM_PROMPT and "Not in this version" in SYSTEM_PROMPT
+    assert "inbox" not in SYSTEM_PROMPT.lower() and "notification center" not in SYSTEM_PROMPT.lower()
+    user = build_prompt("q?", [_result(0, "x")]).messages[1]["content"]
+    assert user.index("out of scope") < user.index("Only if the sources don't address")

@@ -8,7 +8,9 @@ feels OK" into numbers we can compare before and after a change:
   MRR    mean reciprocal rank: 1/rank of the first correct chunk, averaged
          (1.0 = always first, 0.5 = typically second, 0 = never found)
 
-Run the report:  uv run python -m src.evaluation [numpy|chroma]
+Run the reports:
+    uv run python -m src.evaluation [numpy|chroma]     # retrieval (no LLM)
+    uv run python -m src.evaluation answers            # answers (needs Ollama)
 """
 
 from dataclasses import dataclass
@@ -95,12 +97,132 @@ def report(results: list[CaseResult], k: int = DEFAULT_K) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Answer evaluation (Epic 5): does the LLM's answer contain the right facts,
+# cite real sources, and say "not found" exactly when it should?
+# ---------------------------------------------------------------------------
+
+Fact = str | tuple[str, ...]  # a phrase, or alternatives where any one counts
+
+_OUT_OF_SCOPE: Fact = ("out of scope", "not included", "excluded", "not part of", "not in this version")
+
+
+@dataclass(frozen=True)
+class AnswerCase:
+    question: str
+    must_include: tuple[Fact, ...] = ()  # case-insensitive substrings
+    expect_not_found: bool = False        # True: the PRD doesn't answer this
+
+
+DEMO_ANSWER_CASES: list[AnswerCase] = [
+    AnswerCase("Which fields does a template have?",
+               ("id", "name", "channel", "subject", "body", "version")),
+    AnswerCase("How many times is a failed notification retried?",
+               (("3 times", "three times", "up to 3"),)),
+    AnswerCase("What backoff strategy is used for retries?", ("exponential",)),
+    AnswerCase("Can a Developer view delivery logs?", ("yes",)),
+    AnswerCase("What type is attempt_count?", ("integer",)),
+    AnswerCase("What's the uptime requirement?", ("99.9%",)),
+    AnswerCase("What is the peak load requirement?", ("500",)),
+    AnswerCase("Is personal data protected?", ("encrypt",)),
+    AnswerCase("Who can manage templates?", ("admin",)),
+    AnswerCase("Which channels does NotifyHub support?", ("email", "sms", "push")),
+    # Out of scope IS an answer: the model should say so, not "not found".
+    AnswerCase("Will there be a notification center in the app?", (_OUT_OF_SCOPE,)),
+    AnswerCase("Can push notifications include images or video?", (_OUT_OF_SCOPE,)),
+    AnswerCase("Can third parties subscribe to delivery events with webhooks?", (_OUT_OF_SCOPE,)),
+    # KNOWN FAILURE (qwen2.5:7b): needs "inbox" ~ "notification center UI";
+    # the model can't bridge the synonym. Kept to measure other models.
+    AnswerCase("Is there an in-app inbox?", (_OUT_OF_SCOPE,)),
+    AnswerCase("What's the pricing?", expect_not_found=True),
+    AnswerCase("Which cloud provider is used?", expect_not_found=True),
+    AnswerCase("Who is the product manager for NotifyHub?", expect_not_found=True),
+    AnswerCase("What is the maximum length of an SMS message?", expect_not_found=True),
+]
+
+
+@dataclass(frozen=True)
+class AnswerResult:
+    case: AnswerCase
+    text: str
+    not_found: bool
+    missing: tuple[Fact, ...]   # facts the answer lacked
+    cited: int                  # valid citations
+    invalid_citations: tuple[int, ...]
+
+    @property
+    def passed(self) -> bool:
+        if self.case.expect_not_found:
+            return self.not_found
+        return (not self.not_found and not self.missing
+                and self.cited > 0 and not self.invalid_citations)
+
+    @property
+    def problem(self) -> str:
+        """Short reason for a failure ("" when passed)."""
+        if self.passed:
+            return ""
+        if self.case.expect_not_found:
+            return "answered instead of NOT_FOUND (possible hallucination)"
+        if self.not_found:
+            return "said NOT_FOUND but the PRD answers this"
+        if self.missing:
+            return "missing: " + ", ".join(f if isinstance(f, str) else "/".join(f) for f in self.missing)
+        if self.invalid_citations:
+            return "invalid citations: " + ", ".join(f"[S{n}]" for n in self.invalid_citations)
+        return "no citations"
+
+
+def _has(text: str, fact: Fact) -> bool:
+    options = (fact,) if isinstance(fact, str) else fact
+    return any(o.lower() in text.lower() for o in options)
+
+
+def evaluate_answers(store: VectorStore, cases: list[AnswerCase], k: int = DEFAULT_K, **answer_kwargs) -> list[AnswerResult]:
+    from src.rag import answer  # imported here: retrieval-only evaluation needs no LLM
+
+    results = []
+    for case in cases:
+        a = answer(store, case.question, k, **answer_kwargs)
+        results.append(AnswerResult(
+            case=case,
+            text=a.text,
+            not_found=a.not_found,
+            missing=tuple(f for f in case.must_include if not _has(a.text, f)),
+            cited=len(a.citations),
+            invalid_citations=tuple(a.invalid_citations),
+        ))
+    return results
+
+
+def answer_report(results: list[AnswerResult]) -> str:
+    lines = []
+    for r in results:
+        kind = "not-found" if r.case.expect_not_found else "answer   "
+        lines.append(f"{'PASS' if r.passed else 'FAIL'}  {kind}  {r.case.question}")
+        if not r.passed:
+            lines.append(f"        {r.problem}")
+            lines.append(f"        got: {r.text[:140]}")
+    answerable = [r for r in results if not r.case.expect_not_found]
+    unanswerable = [r for r in results if r.case.expect_not_found]
+    lines.append(
+        f"\nanswerable {sum(r.passed for r in answerable)}/{len(answerable)}   "
+        f"not-found {sum(r.passed for r in unanswerable)}/{len(unanswerable)}   "
+        f"total {sum(r.passed for r in results)}/{len(results)}"
+    )
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
     import sys
 
     from src.indexing import build_chroma_index, build_index
 
-    backend = sys.argv[1] if len(sys.argv) > 1 else "numpy"
-    build = {"numpy": build_index, "chroma": build_chroma_index}[backend]
-    print(f"store: {backend}")
-    print(report(evaluate(build("data/raw/demo_prd.pdf"), DEMO_CASES)))
+    args = sys.argv[1:]
+    backend = next((a for a in args if a in ("numpy", "chroma")), "numpy")
+    store = {"numpy": build_index, "chroma": build_chroma_index}[backend]("data/raw/demo_prd.pdf")
+    if "answers" in args:
+        print(answer_report(evaluate_answers(store, DEMO_ANSWER_CASES)))
+    else:
+        print(f"store: {backend}")
+        print(report(evaluate(store, DEMO_CASES)))

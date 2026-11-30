@@ -49,5 +49,7 @@ markers = [
     "e4task4: ChromaDB vector store",
     "e5task1: prompt template",
     "e5task2: LLM call wrapper (Ollama)",
+    "e5task3: end-to-end question -> answer",
+    "e5task4: guardrails",
     "ollama: needs a running Ollama server with the default model (skipped otherwise)",
 ]
