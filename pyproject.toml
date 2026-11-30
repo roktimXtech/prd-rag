@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "chromadb>=1.5.9",
+    "ollama>=0.6.3",
     "pdfplumber>=0.11.10",
     "sentence-transformers>=6.3.0",
 ]
@@ -47,4 +48,6 @@ markers = [
     "e4task3: retrieval evaluation set",
     "e4task4: ChromaDB vector store",
     "e5task1: prompt template",
+    "e5task2: LLM call wrapper (Ollama)",
+    "ollama: needs a running Ollama server with the default model (skipped otherwise)",
 ]
