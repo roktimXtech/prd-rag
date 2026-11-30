@@ -22,7 +22,8 @@ from src.chunking import Chunk
 from src.llm import DEFAULT_MODEL, LLMResponse, chat
 from src.prompt import format_source
 from src.retrieval import retrieve
-from src.schema import llm_json_schema
+from src.schema import Schema, llm_json_schema
+from src.schema_validation import ValidationReport, parse_schema
 from src.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -114,11 +115,105 @@ def generate_schema_json(
     """
     section = section or find_data_section(store)
     chunks = section_chunks(store, section)
-    reply = chat(
-        build_schema_messages(chunks),
-        model=model,
-        format=llm_json_schema(),
-        max_tokens=SCHEMA_MAX_TOKENS,
-        timeout=SCHEMA_TIMEOUT_S,
-    )
+    reply = _schema_chat(build_schema_messages(chunks), model)
     return SchemaDraft(section=section, sources=chunks, raw_json=reply.text, llm=reply)
+
+
+def _schema_chat(messages: list[dict[str, str]], model: str) -> LLMResponse:
+    """One constrained, long-output call (shared by first attempt and repair)."""
+    return chat(messages, model=model, format=llm_json_schema(),
+                max_tokens=SCHEMA_MAX_TOKENS, timeout=SCHEMA_TIMEOUT_S)
+
+
+# ---------------------------------------------------------------------------
+# Validate + one repair attempt (Task 3)
+# ---------------------------------------------------------------------------
+
+REPAIR_PROMPT = """Your JSON schema has these problems:
+{errors}
+
+Return the complete corrected JSON schema - every table and every field - fixing these problems. Keep everything that was correct unchanged, and use only the sources."""
+
+DEFAULT_MAX_REPAIRS = 1
+
+
+@dataclass(frozen=True)
+class Attempt:
+    raw_json: str
+    report: ValidationReport
+    llm: LLMResponse
+
+
+@dataclass(frozen=True)
+class SchemaExtraction:
+    section: str
+    sources: list[Chunk]
+    attempts: list[Attempt]  # first try, then any repairs; the last one is the result
+
+    @property
+    def report(self) -> ValidationReport:
+        return self.attempts[-1].report
+
+    @property
+    def schema(self) -> Schema | None:
+        return self.report.schema
+
+    @property
+    def ok(self) -> bool:
+        return self.report.ok
+
+    @property
+    def repaired(self) -> bool:
+        """Failed validation at first, then passed after a repair."""
+        return self.ok and len(self.attempts) > 1
+
+
+def repair_messages(messages: list[dict[str, str]], raw_json: str, errors: list[str]) -> list[dict[str, str]]:
+    """The original conversation + the model's own answer + what's wrong with it.
+
+    Showing the model its previous JSON as an assistant turn lets it make
+    targeted fixes instead of starting over (and re-making other mistakes).
+    """
+    listed = "\n".join(f"- {e}" for e in errors)
+    return [*messages,
+            {"role": "assistant", "content": raw_json},
+            {"role": "user", "content": REPAIR_PROMPT.format(errors=listed)}]
+
+
+def extract_schema(
+    store: VectorStore,
+    section: str | None = None,
+    model: str = DEFAULT_MODEL,
+    max_repairs: int = DEFAULT_MAX_REPAIRS,
+) -> SchemaExtraction:
+    """Generate the schema, validate it, and on errors ask the model to repair it.
+
+    Repairs are capped (default: one): each costs a full generation (~70 s),
+    and a model that can't fix a problem once rarely fixes it on a third try.
+    The result says whether it is ok; it doesn't raise on a bad schema, so the
+    caller can show the errors.
+    """
+    section = section or find_data_section(store)
+    chunks = section_chunks(store, section)
+    messages = build_schema_messages(chunks)
+
+    reply = _schema_chat(messages, model)
+    attempts = [Attempt(reply.text, parse_schema(reply.text), reply)]
+
+    while not attempts[-1].report.ok and len(attempts) <= max_repairs:
+        if attempts[-1].llm.done_reason == "length":
+            # Cut off at max_tokens: a repair must rewrite the whole schema
+            # and would be cut off at the same place. Report instead.
+            logger.warning("Schema output was cut off at %d tokens; not attempting repair. "
+                           "Raise SCHEMA_MAX_TOKENS.", SCHEMA_MAX_TOKENS)
+            break
+        errors = attempts[-1].report.errors
+        logger.info("Schema has %d error(s); attempting repair %d: %s", len(errors), len(attempts), errors)
+        reply = _schema_chat(repair_messages(messages, attempts[-1].raw_json, errors), model)
+        attempts.append(Attempt(reply.text, parse_schema(reply.text), reply))
+
+    if attempts[-1].report.ok:
+        logger.info("Schema valid after %d attempt(s)", len(attempts))
+    else:
+        logger.warning("Schema still invalid after %d attempt(s): %s", len(attempts), attempts[-1].report.errors)
+    return SchemaExtraction(section=section, sources=chunks, attempts=attempts)

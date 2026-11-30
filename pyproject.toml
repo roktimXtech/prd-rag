@@ -54,5 +54,6 @@ markers = [
     "e5task4: guardrails",
     "e6task1: target schema design",
     "e6task2: schema extraction prompt",
+    "e6task3: parse, validate and repair schema output",
     "ollama: needs a running Ollama server with the default model (skipped otherwise)",
 ]
