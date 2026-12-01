@@ -13,6 +13,7 @@ dependencies = [
     "pdfplumber>=0.11.10",
     "pydantic>=2",
     "sentence-transformers>=6.3.0",
+    "streamlit>=1.67.0",
 ]
 
 [dependency-groups]
@@ -57,5 +58,6 @@ markers = [
     "e6task3: parse, validate and repair schema output",
     "e6task4: score schema against the demo PRD",
     "e7task1: interactive CLI loop",
+    "e7task2: Streamlit UI",
     "ollama: needs a running Ollama server with the default model (skipped otherwise)",
 ]

@@ -1,0 +1,9 @@
+# Project-level Streamlit settings (read by `streamlit run app.py`).
+
+[browser]
+# Streamlit sends anonymous usage statistics by default; this is a local tool.
+gatherUsageStats = false
+
+[server]
+# PRDs are small; matches MAX_UPLOAD_MB in src/ui.py.
+maxUploadSize = 25
