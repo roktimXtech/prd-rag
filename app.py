@@ -16,7 +16,7 @@ from src import rag, schema_extraction
 from src.cache import file_sha256
 from src.chat_loop import warm_up
 from src.indexing import build_chroma_index, build_index
-from src.llm import DEFAULT_MODEL, LLMError
+from src.llm import DEFAULT_MODEL, GEMINI_MODELS, LLMError, installed_ollama_models
 from src.retrieval import DEFAULT_K
 from src.ui import (
     answer_status,
@@ -67,7 +67,18 @@ with st.sidebar:
                        format_func=lambda p: Path(p).name)
     st.session_state["pdf"] = pdf
 
-    model = st.text_input("Ollama model", DEFAULT_MODEL)
+    ollama_models = installed_ollama_models() or [DEFAULT_MODEL]
+    options = [*ollama_models, *GEMINI_MODELS]
+    if DEFAULT_MODEL not in options:
+        options.insert(0, DEFAULT_MODEL)
+    OTHER = "Other..."
+    choice = st.selectbox(
+        "Model", [*options, OTHER], index=options.index(DEFAULT_MODEL),
+        format_func=lambda m: m if m == OTHER else f"{m} (Gemini, cloud)" if m in GEMINI_MODELS
+        else f"{m} (Ollama, local)",
+    )
+    # Escape hatch for any Ollama tag or Gemini model not in the list.
+    model = st.text_input("Model name", "").strip() or DEFAULT_MODEL if choice == OTHER else choice
     k = st.slider("Chunks per question (k)", 1, 10, DEFAULT_K)
     store_kind = st.radio("Vector store", list(STORES), horizontal=True)
     show_uncited = st.toggle("Show uncited sources", value=False)

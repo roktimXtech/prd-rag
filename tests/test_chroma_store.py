@@ -250,7 +250,7 @@ def test_main_ask_with_chroma_store(tmp_path, monkeypatch, capsys):
     from src.indexing import build_chroma_index
 
     monkeypatch.setitem(main.STORES, "chroma", lambda pdf, **kw: build_chroma_index(pdf, cache_dir=tmp_path, **kw))
-    monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, "--store", "chroma", "--ask", "Is personal data protected?", "--k", "1"])
+    monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, "--store", "chroma", "--ask", "Is personal data protected?", "--k", "1", "--retrieval-only"])
     main.main()
     out = capsys.readouterr().out
     assert "  1. 0.495  6. Non-Functional Requirements" in out

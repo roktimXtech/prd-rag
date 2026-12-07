@@ -256,7 +256,8 @@ def run_main(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(main, "build_index", lambda pdf, **kw: build_index(pdf, cache_dir=tmp_path, **kw))
 
     def run(*argv):
-        monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, *argv])
+        # These test retrieval output; since Epic 5 plain --ask calls the LLM.
+        monkeypatch.setattr("sys.argv", ["main.py", DEMO_PDF, *argv, "--retrieval-only"])
         main.main()
         out = capsys.readouterr()
         return out.out, out.err

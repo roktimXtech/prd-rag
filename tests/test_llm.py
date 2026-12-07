@@ -208,3 +208,86 @@ def test_real_missing_model_error():
 
     with pytest.raises(LLMError, match="ollama pull definitely-not-a-model:1b"):
         chat(MESSAGES, model="definitely-not-a-model:1b")
+
+
+# ---------------------------------------------------------------------------
+# Gemini backend (httpx.post is faked; no network or key needed)
+# ---------------------------------------------------------------------------
+
+
+class FakeHTTPResponse:
+    def __init__(self, status=200, payload=None):
+        self.status_code, self._payload, self.text = status, payload or {}, str(payload)
+
+    def json(self):
+        return self._payload
+
+
+GEMINI_OK = {
+    "candidates": [{"content": {"parts": [{"text": " OK \n"}]}, "finishReason": "STOP"}],
+    "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 1},
+}
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    import src.llm as llm
+
+    calls = []
+
+    def install(*responses):
+        queue = list(responses)
+
+        def fake_post(url, json, headers, timeout):
+            calls.append({"url": url, "json": json, "headers": headers})
+            return queue.pop(0)
+
+        monkeypatch.setattr(llm.httpx, "post", fake_post)
+        monkeypatch.setattr(llm, "_gemini_api_key", lambda: "k")
+        monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+        return calls
+
+    return install
+
+
+@pytest.mark.e5task2
+def test_gemini_model_name_routes_to_gemini_and_maps_messages(gemini):
+    from src.llm import chat
+
+    calls = gemini(FakeHTTPResponse(200, GEMINI_OK))
+    r = chat([{"role": "system", "content": "sys"}, {"role": "user", "content": "q"},
+              {"role": "assistant", "content": "a"}], model="gemini-3.1-flash-lite")
+    body = calls[0]["json"]
+    assert "gemini-3.1-flash-lite:generateContent" in calls[0]["url"]
+    assert body["systemInstruction"]["parts"][0]["text"] == "sys"
+    assert [c["role"] for c in body["contents"]] == ["user", "model"]
+    assert (r.text, r.prompt_tokens, r.completion_tokens, r.done_reason) == ("OK", 7, 1, "stop")
+
+
+@pytest.mark.e5task2
+def test_gemini_json_schema_is_forwarded(gemini):
+    from src.llm import chat
+
+    calls = gemini(FakeHTTPResponse(200, GEMINI_OK))
+    chat(MESSAGES, model="gemini-3.1-flash-lite", format={"type": "object"})
+    cfg = calls[0]["json"]["generationConfig"]
+    assert cfg["responseMimeType"] == "application/json"
+    assert cfg["responseJsonSchema"] == {"type": "object"}
+
+
+@pytest.mark.e5task2
+def test_gemini_retries_rate_limit_then_succeeds(gemini):
+    from src.llm import chat
+
+    calls = gemini(FakeHTTPResponse(429, {}), FakeHTTPResponse(200, GEMINI_OK))
+    assert chat(MESSAGES, model="gemini-3.1-flash-lite").text == "OK"
+    assert len(calls) == 2
+
+
+@pytest.mark.e5task2
+def test_gemini_error_becomes_llm_error(gemini):
+    from src.llm import LLMError, chat
+
+    gemini(FakeHTTPResponse(404, {"error": {"message": "gone"}}))
+    with pytest.raises(LLMError, match="404.*gone"):
+        chat(MESSAGES, model="gemini-bogus")

@@ -59,5 +59,6 @@ markers = [
     "e6task4: score schema against the demo PRD",
     "e7task1: interactive CLI loop",
     "e7task2: Streamlit UI",
+    "labs: learning-lab smoke tests (run labs/*.py as subprocesses)",
     "ollama: needs a running Ollama server with the default model (skipped otherwise)",
 ]

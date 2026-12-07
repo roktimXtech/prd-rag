@@ -129,6 +129,7 @@ def app(monkeypatch):
     from streamlit.testing.v1 import AppTest
 
     import src.chat_loop
+    import src.llm
     import src.rag
     import src.ui
 
@@ -137,6 +138,7 @@ def app(monkeypatch):
     state = {"answer": _answer, "warm": lambda model: None}
 
     monkeypatch.setattr(src.ui, "list_pdfs", lambda directory=None: [DEMO_PDF])
+    monkeypatch.setattr(src.llm, "installed_ollama_models", lambda host=None: ["qwen2.5:7b", "llama3.2:3b"])
     monkeypatch.setattr(src.chat_loop, "warm_up", lambda model: state["warm"](model))
 
     def fake_answer(store, question, k, model):
@@ -186,10 +188,25 @@ def test_settings_from_sidebar_reach_answer(app):
     start, calls = app
     at = start()
     at.sidebar.slider[0].set_value(7)
-    at.sidebar.text_input[0].set_value("llama3.2:3b")
+    model_box = next(b for b in at.sidebar.selectbox if b.label == "Model")
+    assert model_box.options[:2] == ["qwen2.5:7b (Ollama, local)", "llama3.2:3b (Ollama, local)"]
+    assert "gemini-3.1-flash-lite (Gemini, cloud)" in model_box.options
+    model_box.select("llama3.2:3b")
     at.run()
     _ask(at, "q?")
     assert calls[-1] == {"question": "q?", "k": 7, "model": "llama3.2:3b"}
+
+
+@pytest.mark.e7task2
+def test_model_dropdown_other_accepts_a_typed_name(app):
+    start, calls = app
+    at = start()
+    next(b for b in at.sidebar.selectbox if b.label == "Model").select("Other...")
+    at.run()
+    at.sidebar.text_input[0].set_value("gemini-3.5-flash-lite")
+    at.run()
+    _ask(at, "q?")
+    assert calls[-1]["model"] == "gemini-3.5-flash-lite"
 
 
 @pytest.mark.e7task2
